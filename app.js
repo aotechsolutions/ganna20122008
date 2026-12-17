@@ -862,6 +862,7 @@
 
   function initOpeningCover(audioManager) {
     const coverOverlay = document.getElementById('cover-overlay');
+    const coverPosterImg = document.getElementById('coverPosterImg');
     const coverVideo = document.getElementById('coverVideo');
     const ribbonHotspot = document.getElementById('ribbonHotspot');
     const ribbonHint = document.getElementById('ribbonHint');
@@ -890,7 +891,14 @@
     let lastSparkleTime = 0;
     let failsafeTimer = null;
 
-    // Gently paint frame 0 crisply on iOS Safari & mobile browsers
+    // Defer full video buffering until after the lightweight cover image paints cleanly
+    function startDeferredVideoBuffering() {
+      if (!coverVideo || hasTriggered) return;
+      if (coverVideo.preload !== 'auto') {
+        coverVideo.preload = 'auto';
+      }
+    }
+
     function paintInitialFrame() {
       if (!coverVideo || hasTriggered) return;
       try {
@@ -902,11 +910,31 @@
       }
     }
 
+    if (coverPosterImg) {
+      if (coverPosterImg.complete) {
+        window.setTimeout(startDeferredVideoBuffering, 250);
+      } else {
+        coverPosterImg.addEventListener('load', () => {
+          window.setTimeout(startDeferredVideoBuffering, 200);
+        }, { once: true });
+      }
+    } else {
+      window.setTimeout(startDeferredVideoBuffering, 300);
+    }
+
     if (coverVideo) {
       if (coverVideo.readyState >= 1) {
         paintInitialFrame();
       } else {
         coverVideo.addEventListener('loadedmetadata', paintInitialFrame, { once: true });
+      }
+
+      if (coverVideo.readyState >= 2) {
+        coverOverlay.classList.add('is-video-ready');
+      } else {
+        coverVideo.addEventListener('loadeddata', () => {
+          coverOverlay.classList.add('is-video-ready');
+        }, { once: true });
       }
     }
 

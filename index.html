@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#FAF5EC" />
   <title>إلى جنة — عيد ميلاد سعيد</title>
 
+  <!-- Instant First-Screen Paint Preload for Optimized Cover Image -->
+  <link rel="preload" as="image" href="assets/images/cover.jpg" fetchpriority="high" />
+
   <!-- Upgraded Luxury Typography: Noto Naskh Arabic, El Messiri, Readex Pro, Cormorant Garamond, Cinzel -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -90,7 +93,7 @@
   <!-- Centered Mobile Frame (100% on phones, 430px centered frame on desktop) -->
   <div class="app-shell" id="appShell">
 
-    <!-- Full-Screen Seamless Video-Powered Cover Overlay (assets/video/open.mp4) -->
+    <!-- Full-Screen Seamless Video-Powered Cover Overlay (Instant Cover Image + Deferred open.mp4) -->
     <div
       class="cover-overlay"
       id="cover-overlay"
@@ -98,15 +101,25 @@
       aria-modal="true"
       aria-label="بطاقة عيد ميلاد جنة — اسحبي الشريط لفتح هديتك"
     >
+      <!-- Immediate First-Screen Paint Backdrop (Never Shows Blank Solid Color) -->
+      <img
+        src="assets/images/cover.jpg"
+        alt=""
+        class="cover-poster-img"
+        id="coverPosterImg"
+        fetchpriority="high"
+        decoding="sync"
+      />
+
       <video
         id="coverVideo"
         class="cover-video"
         src="assets/video/open.mp4"
-        poster="assets/images/cover.png"
+        poster="assets/images/cover.jpg"
         playsinline
         webkit-playsinline
         muted
-        preload="auto"
+        preload="metadata"
       ></video>
 
       <!-- Interactive Ribbon Pull & Tap Hotspot Over the Bow -->
@@ -142,12 +155,12 @@
     <!-- Single Continuous Seamless Vertical Satin Background -->
     <div class="satin-backdrop" id="satinBackdrop" aria-hidden="true">
       <img
-        src="assets/images/background.jpeg"
+        src="assets/images/background.jpg"
         alt=""
         class="satin-backdrop__img"
         id="satinBackdropImg"
         decoding="async"
-        fetchpriority="high"
+        fetchpriority="low"
       />
       <div class="bokeh-layer" id="bokehLayer"></div>
     </div>
@@ -155,16 +168,15 @@
     <!-- Main Scrollable Gift Journey -->
     <main class="page-content" id="pageContent">
 
-      <!-- Section 1: Romantic Letter Card (Real Artwork assets/images/letter-open.jpg.jpeg) -->
+      <!-- Section 1: Romantic Letter Card (Real Artwork assets/images/letter-open.jpg) -->
       <section class="gift-section gift-section--letter" id="section-letter" aria-label="رسالة عيد الميلاد">
         <!-- Seamless 9:16 Opened Card Artwork Matching coverVideo's Final Frame -->
         <div class="letter-art-stage" aria-hidden="true">
           <img
-            src="assets/images/letter-open.jpg.jpeg"
+            src="assets/images/letter-open.jpg"
             alt=""
             class="letter-art-img"
             decoding="async"
-            fetchpriority="high"
           />
           <div class="letter-art-fade"></div>
         </div>
@@ -262,14 +274,15 @@
         </button>
       </section>
 
-      <!-- Section 2: Interactive Royal Birthday Cake (Real Artwork card-frame + cake-royal) -->
+      <!-- Section 2: Interactive Royal Birthday Cake (Optimized WebP Artwork) -->
       <section class="gift-section gift-section--card reveal-on-scroll" id="section-cake" aria-label="تورتة عيد الميلاد التفاعلية">
         <article class="artwork-card artwork-card--cake" id="cakeCard">
           <img
-            src="assets/images/card-frame.png.png"
+            src="assets/images/card-frame.webp"
             alt=""
             class="artwork-card__frame"
             aria-hidden="true"
+            loading="lazy"
             decoding="async"
           />
 
@@ -308,10 +321,11 @@
             <!-- Real Royal Cake Centerpiece with Pixel-Aligned Animated Candle Flames -->
             <div class="cake-stage" id="cakeStage">
               <img
-                src="assets/images/cake-royal.png.png"
+                src="assets/images/cake-royal.webp"
                 alt="تورتة عيد ميلاد ملكية عليها خمس شموع ذهبية"
                 class="cake-royal-img"
                 id="cakeBodyHit"
+                loading="lazy"
                 decoding="async"
               />
 
@@ -428,14 +442,15 @@
         </button>
       </section>
 
-      <!-- Section 3: Voice Note Surprise (Real Artwork card-frame.png.png) -->
+      <!-- Section 3: Voice Note Surprise (Optimized WebP Artwork) -->
       <section class="gift-section gift-section--card reveal-on-scroll" id="section-voice" aria-label="رسالة صوتية مفاجئة">
         <article class="artwork-card artwork-card--voice" id="voiceCard">
           <img
-            src="assets/images/card-frame.png.png"
+            src="assets/images/card-frame.webp"
             alt=""
             class="artwork-card__frame"
             aria-hidden="true"
+            loading="lazy"
             decoding="async"
           />
 
@@ -595,7 +610,7 @@
             <button
               type="button"
               class="memory-photo-frame memory-photo-frame--left"
-              data-lightbox-src="assets/images/memory2.jpg.jpeg"
+              data-lightbox-src="assets/images/memory2.jpg"
               data-lightbox-alt="صورة ذكرى جميلة تجمعنا"
               aria-label="عرض الصورة الأولى بالحجم الكامل"
             >
@@ -608,7 +623,7 @@
                 </span>
                 <span class="memory-photo-inner">
                   <img
-                    src="assets/images/memory2.jpg.jpeg"
+                    src="assets/images/memory2.jpg"
                     alt="صورة ذكرى جميلة تجمعنا"
                     class="memory-photo-img"
                     loading="lazy"
@@ -622,7 +637,7 @@
             <button
               type="button"
               class="memory-photo-frame memory-photo-frame--right"
-              data-lightbox-src="assets/images/memory1.jpg.jpeg"
+              data-lightbox-src="assets/images/memory1.jpg"
               data-lightbox-alt="صورة الخاتم والشمعة ويدينا معاً"
               aria-label="عرض الصورة الثانية بالحجم الكامل"
             >
@@ -635,7 +650,7 @@
                 </span>
                 <span class="memory-photo-inner">
                   <img
-                    src="assets/images/memory1.jpg.jpeg"
+                    src="assets/images/memory1.jpg"
                     alt="صورة الخاتم والشمعة ويدينا معاً"
                     class="memory-photo-img"
                     loading="lazy"
@@ -646,9 +661,25 @@
             </button>
           </div>
 
-          <!-- Crisp Undistorted 9-Slice Scalloped Parchment Card -->
+          <!-- iOS-Proof Crisp 3-Slice Scalloped Parchment Card (Top / Repeating Middle / Bottom) -->
           <article class="closing-paper-card" id="closingCard">
-            <div class="closing-paper-card__border" aria-hidden="true"></div>
+            <div class="closing-paper-card__frame" aria-hidden="true">
+              <img
+                src="assets/images/card-frame-top.webp"
+                alt=""
+                class="closing-frame__top"
+                loading="lazy"
+                decoding="async"
+              />
+              <div class="closing-frame__mid"></div>
+              <img
+                src="assets/images/card-frame-bottom.webp"
+                alt=""
+                class="closing-frame__bottom"
+                loading="lazy"
+                decoding="async"
+              />
+            </div>
 
             <div class="closing-fade-body" id="closingFadeBody">
               <!-- Thin Antique-Gold Horizontal Filigree Divider with Center Heart -->
