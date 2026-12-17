@@ -68,12 +68,139 @@ body {
   letter-spacing: 0;
 }
 
-/* Scroll Lock While Opening Video Cover Is Closed */
+/* Scroll Lock While Preloader or Opening Video Cover Is Active */
+html.is-preloader-active,
+body.is-preloader-active,
 html.is-cover-locked,
 body.is-cover-locked {
   overflow: hidden;
   height: 100%;
   overscroll-behavior: none;
+}
+
+/* ==========================================================================
+   Full-Screen Luxury Preloader (#site-preloader — Cream & Filling Gold Heart)
+   ========================================================================== */
+
+.site-preloader {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 44%, rgba(235, 211, 158, 0.34) 0%, rgba(244, 234, 216, 0.64) 44%, var(--cream-paper) 100%);
+  opacity: 1;
+  will-change: opacity;
+  transition: opacity 0.6s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.site-preloader.is-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.site-preloader.is-done {
+  display: none;
+}
+
+.preloader-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+.preloader-heart-wrap {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.preloader-heart-glow {
+  position: absolute;
+  inset: -14px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at center,
+    rgba(223, 193, 132, 0.48) 0%,
+    rgba(182, 141, 64, 0.16) 48%,
+    rgba(182, 141, 64, 0) 74%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: preloaderHeartbeatGlow 1.9s ease-in-out infinite;
+}
+
+.preloader-heart-svg {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 92px;
+  height: 92px;
+  filter: drop-shadow(0 8px 18px rgba(140, 104, 39, 0.24));
+  will-change: transform;
+  animation: preloaderHeartPulse 1.9s ease-in-out infinite;
+}
+
+@keyframes preloaderHeartbeatGlow {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  42% {
+    opacity: 0.95;
+    transform: scale(1.12);
+  }
+  65% {
+    opacity: 0.62;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes preloaderHeartPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.055);
+  }
+  65% {
+    transform: scale(1.01);
+  }
+}
+
+.preloader-percent {
+  font-family: var(--font-sig-caps);
+  font-size: 1.28rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  background: linear-gradient(180deg, #D8B56E 0%, #B68D40 55%, #8A6422 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 1.2px rgba(78, 56, 30, 0.12));
+}
+
+.preloader-subtitle {
+  font-family: var(--font-heading);
+  font-size: 0.98rem;
+  font-weight: 500;
+  line-height: 1.6;
+  letter-spacing: 0;
+  color: #5C4426;
+  opacity: 0.9;
 }
 
 .svg-defs {
@@ -2919,6 +3046,8 @@ body.is-cover-locked {
   .bokeh-sparkle,
   .floating-heart,
   .eq-bars span,
+  .preloader-heart-glow,
+  .preloader-heart-svg,
   .ribbon-bow-aura,
   .ribbon-bow-shimmer,
   .ribbon-hint__chevrons svg,

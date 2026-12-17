@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl" class="is-cover-locked">
+<html lang="ar" dir="rtl" class="is-preloader-active is-cover-locked">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -19,7 +19,79 @@
 
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="is-cover-locked">
+<body class="is-preloader-active is-cover-locked">
+  <!-- Full-Screen Luxury Preloader (Appears Before Cover Until 100% Assets Ready) -->
+  <div
+    class="site-preloader"
+    id="site-preloader"
+    role="status"
+    aria-live="polite"
+    aria-label="جاري تجهيز هديتك"
+  >
+    <div class="preloader-inner">
+      <div class="preloader-heart-wrap" aria-hidden="true">
+        <span class="preloader-heart-glow"></span>
+        <svg class="preloader-heart-svg" viewBox="0 0 100 100" width="92" height="92">
+          <defs>
+            <linearGradient id="preloaderGoldFill" x1="15%" y1="0%" x2="85%" y2="100%">
+              <stop offset="0%" stop-color="#F6E3B4" />
+              <stop offset="35%" stop-color="#DFC184" />
+              <stop offset="72%" stop-color="#B68D40" />
+              <stop offset="100%" stop-color="#8A6422" />
+            </linearGradient>
+            <linearGradient id="preloaderGoldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#E7CA8C" />
+              <stop offset="55%" stop-color="#B68D40" />
+              <stop offset="100%" stop-color="#8C6827" />
+            </linearGradient>
+            <clipPath id="preloaderHeartClip">
+              <rect id="preloaderHeartRect" x="0" y="100" width="100" height="100" />
+            </clipPath>
+          </defs>
+
+          <!-- Delicate Empty Heart Base -->
+          <path
+            d="M50,86 C48.2,86 46.5,85.3 45.1,84.2 C28.6,71.2 12,56.6 12,38.4 C12,24.8 22.4,14.5 35.4,14.5 C42.8,14.5 49.2,18.2 50,24.4 C50.8,18.2 57.2,14.5 64.6,14.5 C77.6,14.5 88,24.8 88,38.4 C88,56.6 71.4,71.2 54.9,84.2 C53.5,85.3 51.8,86 50,86 Z"
+            fill="rgba(223, 193, 132, 0.14)"
+            stroke="url(#preloaderGoldStroke)"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+
+          <!-- Real-Time Bottom-to-Top Metallic Gold Fill -->
+          <g clip-path="url(#preloaderHeartClip)">
+            <path
+              d="M50,86 C48.2,86 46.5,85.3 45.1,84.2 C28.6,71.2 12,56.6 12,38.4 C12,24.8 22.4,14.5 35.4,14.5 C42.8,14.5 49.2,18.2 50,24.4 C50.8,18.2 57.2,14.5 64.6,14.5 C77.6,14.5 88,24.8 88,38.4 C88,56.6 71.4,71.2 54.9,84.2 C53.5,85.3 51.8,86 50,86 Z"
+              fill="url(#preloaderGoldFill)"
+            />
+            <!-- Subtle Specular Highlight on Upper-Left Lobe -->
+            <ellipse
+              cx="33"
+              cy="31"
+              rx="8.5"
+              ry="4.8"
+              transform="rotate(-28 33 31)"
+              fill="#FFFDF5"
+              opacity="0.46"
+            />
+          </g>
+
+          <!-- Crisp Foreground Gold Rim -->
+          <path
+            d="M50,86 C48.2,86 46.5,85.3 45.1,84.2 C28.6,71.2 12,56.6 12,38.4 C12,24.8 22.4,14.5 35.4,14.5 C42.8,14.5 49.2,18.2 50,24.4 C50.8,18.2 57.2,14.5 64.6,14.5 C77.6,14.5 88,24.8 88,38.4 C88,56.6 71.4,71.2 54.9,84.2 C53.5,85.3 51.8,86 50,86 Z"
+            fill="none"
+            stroke="url(#preloaderGoldStroke)"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+
+      <div class="preloader-percent" id="preloaderPercent" dir="ltr">0%</div>
+      <p class="preloader-subtitle">جاري تجهيز هديتك...</p>
+    </div>
+  </div>
+
   <!-- Shared Minimal Metallic Antique-Gold SVG Definitions -->
   <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
     <defs>
@@ -159,7 +231,6 @@
         alt=""
         class="satin-backdrop__img"
         id="satinBackdropImg"
-        loading="lazy"
         decoding="async"
         fetchpriority="low"
       />
@@ -177,7 +248,6 @@
             src="assets/images/letter-open.jpg"
             alt=""
             class="letter-art-img"
-            loading="lazy"
             decoding="async"
             fetchpriority="low"
           />
@@ -285,7 +355,6 @@
             alt=""
             class="artwork-card__frame"
             aria-hidden="true"
-            loading="lazy"
             decoding="async"
           />
 
@@ -328,7 +397,6 @@
                 alt="تورتة عيد ميلاد ملكية عليها خمس شموع ذهبية"
                 class="cake-royal-img"
                 id="cakeBodyHit"
-                loading="lazy"
                 decoding="async"
               />
 
@@ -453,7 +521,6 @@
             alt=""
             class="artwork-card__frame"
             aria-hidden="true"
-            loading="lazy"
             decoding="async"
           />
 
@@ -624,7 +691,6 @@
                     src="assets/images/memory2.jpg"
                     alt="صورة ذكرى جميلة تجمعنا"
                     class="memory-photo-img"
-                    loading="lazy"
                     decoding="async"
                   />
                 </span>
@@ -651,7 +717,6 @@
                     src="assets/images/memory1.jpg"
                     alt="صورة الخاتم والشمعة ويدينا معاً"
                     class="memory-photo-img"
-                    loading="lazy"
                     decoding="async"
                   />
                 </span>
@@ -666,7 +731,6 @@
                 src="assets/images/card-frame-top.webp"
                 alt=""
                 class="closing-frame__top"
-                loading="lazy"
                 decoding="async"
               />
               <div class="closing-frame__mid"></div>
@@ -674,7 +738,6 @@
                 src="assets/images/card-frame-bottom.webp"
                 alt=""
                 class="closing-frame__bottom"
-                loading="lazy"
                 decoding="async"
               />
             </div>

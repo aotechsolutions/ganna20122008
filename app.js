@@ -32,6 +32,24 @@
    */
   const VOICE_NOTE_SRC = 'assets/audio/surprise.mp3';
 
+  /**
+   * Complete Critical Image Manifest for 100% Preloading
+   */
+  const PRELOAD_IMAGES = [
+    'assets/images/cover.jpg',
+    'assets/images/background.jpg',
+    'assets/images/letter-open.jpg',
+    'assets/images/memory1.jpg',
+    'assets/images/memory2.jpg',
+    'assets/images/cake-royal.webp',
+    'assets/images/card-frame.webp',
+    'assets/images/card-frame-top.webp',
+    'assets/images/card-frame-mid.webp',
+    'assets/images/card-frame-bottom.webp',
+  ];
+
+  const COVER_VIDEO_SRC = 'assets/video/open.mp4';
+
   /* ========================================================================
      Utilities
      ======================================================================== */
@@ -71,6 +89,7 @@
       this._listeners = new Map();
       this._unavailable = new Set();
       this._durations = new Map();
+      this._preloadedSrcs = new Map();
       this._hasLoadedSrc = false;
 
       // Cross-platform volume control (Web Audio GainNode used when audio.volume is read-only on iOS Safari)
@@ -324,11 +343,27 @@
       return this._unavailable.has(index);
     }
 
+    setPreloadedTrackSrc(index, blobUrl) {
+      if (!blobUrl || index < 0 || index >= this.playlist.length) return;
+      this._preloadedSrcs.set(index, blobUrl);
+      if (index === this.currentIndex && !this.isPlaying && !this._hasLoadedSrc) {
+        this.audio.src = blobUrl;
+        this.audio.preload = 'auto';
+        this._hasLoadedSrc = true;
+      }
+    }
+
+    _getTrackResolvedSrc(index) {
+      const track = this.playlist[index];
+      if (!track || !track.src) return '';
+      return this._preloadedSrcs.get(index) || track.src;
+    }
+
     _ensureTrackSourceAttached() {
       if (this._hasLoadedSrc && this.audio.getAttribute('src')) return true;
-      const track = this.getCurrentTrack();
-      if (!track || !track.src) return false;
-      this.audio.src = track.src;
+      const src = this._getTrackResolvedSrc(this.currentIndex);
+      if (!src) return false;
+      this.audio.src = src;
       this._hasLoadedSrc = true;
       return true;
     }
@@ -338,7 +373,8 @@
 
       const safeIndex = ((index % this.playlist.length) + this.playlist.length) % this.playlist.length;
       const track = this.playlist[safeIndex];
-      if (!track || !track.src) {
+      const resolvedSrc = this._getTrackResolvedSrc(safeIndex);
+      if (!track || !resolvedSrc) {
         this._unavailable.add(safeIndex);
         this._emit('unavailable', { index: safeIndex, track });
         return false;
@@ -347,7 +383,7 @@
       this._cancelFade();
       this.currentIndex = safeIndex;
       this.audio.pause();
-      this.audio.src = track.src;
+      this.audio.src = resolvedSrc;
       this._hasLoadedSrc = true;
       this.audio.currentTime = 0;
       this.audio.load();
@@ -1683,13 +1719,23 @@
       waveformEl.appendChild(frag);
     }
 
-    // Dedicated iOS-compatible Audio instance — preload="none" so zero audio downloads on page open
+    // Dedicated iOS-compatible Audio instance — receives preloaded Blob URL from preloader
     const voiceAudio = new Audio();
     voiceAudio.preload = 'none';
 
+    let resolvedVoiceSrc = VOICE_NOTE_SRC;
     let isVoicePlaying = false;
     let isDragging = false;
     let dragRatio = 0;
+
+    function setPreloadedSrc(blobUrl) {
+      if (!blobUrl) return;
+      resolvedVoiceSrc = blobUrl;
+      if (!isVoicePlaying) {
+        voiceAudio.src = blobUrl;
+        voiceAudio.preload = 'auto';
+      }
+    }
 
     function setPlayingUI(playing) {
       isVoicePlaying = playing;
@@ -1749,7 +1795,7 @@
       duckBgMusic();
 
       if (!voiceAudio.getAttribute('src')) {
-        voiceAudio.src = VOICE_NOTE_SRC;
+        voiceAudio.src = resolvedVoiceSrc;
       }
 
       // Call play() DIRECTLY inside the user click/touch event for instant iOS Safari playback
@@ -1873,6 +1919,10 @@
     }
 
     setVoiceProgressVisual(0, 0, 0);
+
+    return {
+      setPreloadedSrc,
+    };
   }
 
   /* ========================================================================
@@ -2017,6 +2067,292 @@
   }
 
   /* ========================================================================
+     Full-Screen Real 100% Asset Preloader (#site-preloader)
+     - Decodes all 10 images into memory via new Image() + img.decode()
+     - Fetches open.mp4, surprise.mp3 & song1.mp3 into Blob URLs with
+       real-time streaming byte progress (safe fallback if fetch blocked)
+     - Awaits document.fonts.ready
+     - Smoothly fills the golden SVG heart from bottom to top (0% -> 100%)
+     - Safe 15s global failsafe so it never hangs on a dropped connection
+     ======================================================================== */
+
+  function initSitePreloader(audioManager, voiceController) {
+    const preloaderEl = document.getElementById('site-preloader');
+    const heartRect = document.getElementById('preloaderHeartRect');
+    const percentEl = document.getElementById('preloaderPercent');
+    const coverOverlay = document.getElementById('cover-overlay');
+    const coverVideo = document.getElementById('coverVideo');
+
+    if (!preloaderEl) {
+      document.documentElement.classList.remove('is-preloader-active');
+      document.body.classList.remove('is-preloader-active');
+      return;
+    }
+
+    const HEART_BOTTOM_Y = 86;
+    const HEART_TOP_Y = 14;
+    const GLOBAL_TIMEOUT_MS = 15000;
+    const PER_ASSET_TIMEOUT_MS = 12000;
+
+    // Weighted progress map summing cleanly to 100
+    const taskWeights = new Map();
+    const taskProgress = new Map();
+
+    PRELOAD_IMAGES.forEach((src) => {
+      taskWeights.set(`img:${src}`, 2);
+      taskProgress.set(`img:${src}`, 0);
+    });
+    taskWeights.set('fonts', 6);
+    taskProgress.set('fonts', 0);
+
+    taskWeights.set('video:open', 18);
+    taskProgress.set('video:open', 0);
+
+    taskWeights.set('audio:surprise', 8);
+    taskProgress.set('audio:surprise', 0);
+
+    taskWeights.set('audio:song1', 48);
+    taskProgress.set('audio:song1', 0);
+
+    let totalWeight = 0;
+    taskWeights.forEach((w) => {
+      totalWeight += w;
+    });
+
+    let targetPct = 0;
+    let displayedPct = 0;
+    let allWorkDone = false;
+    let hasStartedFadeOut = false;
+    let rafId = null;
+
+    function updateTaskProgress(key, fraction) {
+      const clamped = clamp(fraction, 0, 1);
+      const prev = taskProgress.get(key) || 0;
+      if (clamped <= prev) return;
+      taskProgress.set(key, clamped);
+
+      let weightedSum = 0;
+      taskWeights.forEach((w, k) => {
+        weightedSum += w * (taskProgress.get(k) || 0);
+      });
+      targetPct = clamp((weightedSum / totalWeight) * 100, 0, 100);
+    }
+
+    function renderHeartFill(pct) {
+      const safePct = clamp(pct, 0, 100);
+      if (heartRect) {
+        const y = HEART_BOTTOM_Y - (safePct / 100) * (HEART_BOTTOM_Y - HEART_TOP_Y);
+        heartRect.setAttribute('y', y.toFixed(2));
+      }
+      if (percentEl) {
+        percentEl.textContent = `${Math.round(safePct)}%`;
+      }
+    }
+
+    function revealSiteFromPreloader() {
+      if (hasStartedFadeOut) return;
+      hasStartedFadeOut = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+
+      renderHeartFill(100);
+
+      // Pause 350ms so the completely filled golden heart is clearly admired
+      window.setTimeout(() => {
+        preloaderEl.classList.add('is-fading');
+        window.setTimeout(() => {
+          preloaderEl.classList.add('is-done');
+          preloaderEl.setAttribute('aria-hidden', 'true');
+          document.documentElement.classList.remove('is-preloader-active');
+          document.body.classList.remove('is-preloader-active');
+        }, 620);
+      }, 350);
+    }
+
+    function tickAnimation() {
+      const diff = targetPct - displayedPct;
+      if (diff > 0.05) {
+        const step = Math.max(0.45, diff * 0.14);
+        displayedPct = Math.min(targetPct, displayedPct + step);
+      } else if (allWorkDone && targetPct >= 99.9) {
+        displayedPct = 100;
+      }
+
+      renderHeartFill(displayedPct);
+
+      if (allWorkDone && displayedPct >= 99.8) {
+        revealSiteFromPreloader();
+        return;
+      }
+
+      rafId = requestAnimationFrame(tickAnimation);
+    }
+
+    rafId = requestAnimationFrame(tickAnimation);
+
+    /* Asset Loader Helpers */
+    function preloadDecodedImage(src) {
+      const key = `img:${src}`;
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          updateTaskProgress(key, 1);
+          resolve();
+        };
+
+        const timer = window.setTimeout(done, PER_ASSET_TIMEOUT_MS);
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().then(done).catch(done);
+          } else {
+            done();
+          }
+        };
+        img.onerror = done;
+        img.src = src;
+      });
+    }
+
+    async function fetchBlobWithProgress(url, mimeType, key) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = window.setTimeout(() => {
+        if (controller) {
+          try {
+            controller.abort();
+          } catch (_) {}
+        }
+      }, PER_ASSET_TIMEOUT_MS);
+
+      try {
+        const response = await fetch(url, {
+          signal: controller ? controller.signal : undefined,
+          cache: 'force-cache',
+        });
+
+        if (!response.ok) {
+          throw new Error('Asset fetch failed');
+        }
+
+        const totalBytes = Number(response.headers.get('content-length')) || 0;
+
+        if (response.body && typeof response.body.getReader === 'function' && totalBytes > 0) {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let receivedBytes = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              receivedBytes += value.byteLength;
+              updateTaskProgress(key, Math.min(0.98, receivedBytes / totalBytes));
+            }
+          }
+
+          window.clearTimeout(timer);
+          const blob = new Blob(chunks, { type: mimeType });
+          updateTaskProgress(key, 1);
+          return URL.createObjectURL(blob);
+        }
+
+        const rawBlob = await response.blob();
+        window.clearTimeout(timer);
+        const typedBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: mimeType });
+        updateTaskProgress(key, 1);
+        return URL.createObjectURL(typedBlob);
+      } catch (_) {
+        window.clearTimeout(timer);
+        updateTaskProgress(key, 1);
+        return null;
+      }
+    }
+
+    function preloadFonts() {
+      if (!document.fonts || !document.fonts.ready) {
+        updateTaskProgress('fonts', 1);
+        return Promise.resolve();
+      }
+      return Promise.race([
+        document.fonts.ready.catch(() => {}),
+        new Promise((resolve) => window.setTimeout(resolve, 4500)),
+      ]).then(() => {
+        updateTaskProgress('fonts', 1);
+      });
+    }
+
+    async function preloadCoverVideo() {
+      const blobUrl = await fetchBlobWithProgress(COVER_VIDEO_SRC, 'video/mp4', 'video:open');
+      if (blobUrl && coverVideo) {
+        try {
+          coverVideo.src = blobUrl;
+          coverVideo.preload = 'auto';
+          coverVideo.load();
+          coverVideo.addEventListener(
+            'loadeddata',
+            () => {
+              if (coverOverlay) coverOverlay.classList.add('is-video-ready');
+            },
+            { once: true }
+          );
+          await Promise.race([
+            new Promise((resolve) => {
+              coverVideo.addEventListener('loadedmetadata', resolve, { once: true });
+              coverVideo.addEventListener('error', resolve, { once: true });
+            }),
+            new Promise((resolve) => window.setTimeout(resolve, 900)),
+          ]);
+        } catch (_) {}
+      }
+    }
+
+    async function preloadVoiceNote() {
+      const blobUrl = await fetchBlobWithProgress(VOICE_NOTE_SRC, 'audio/mpeg', 'audio:surprise');
+      if (blobUrl && voiceController && typeof voiceController.setPreloadedSrc === 'function') {
+        voiceController.setPreloadedSrc(blobUrl);
+      }
+    }
+
+    async function preloadFirstSong() {
+      if (!PLAYLIST[0] || !PLAYLIST[0].src) {
+        updateTaskProgress('audio:song1', 1);
+        return;
+      }
+      const blobUrl = await fetchBlobWithProgress(PLAYLIST[0].src, 'audio/mpeg', 'audio:song1');
+      if (blobUrl && audioManager && typeof audioManager.setPreloadedTrackSrc === 'function') {
+        audioManager.setPreloadedTrackSrc(0, blobUrl);
+      }
+    }
+
+    // Safe global 15s failsafe so preloader can never hang on a dropped connection
+    const globalFailsafe = window.setTimeout(() => {
+      targetPct = 100;
+      allWorkDone = true;
+    }, GLOBAL_TIMEOUT_MS);
+
+    const allTasks = [
+      ...PRELOAD_IMAGES.map(preloadDecodedImage),
+      preloadFonts(),
+      preloadCoverVideo(),
+      preloadVoiceNote(),
+      preloadFirstSong(),
+    ];
+
+    Promise.all(allTasks).then(() => {
+      window.clearTimeout(globalFailsafe);
+      targetPct = 100;
+      allWorkDone = true;
+    });
+  }
+
+  /* ========================================================================
      Bootstrap
      ======================================================================== */
 
@@ -2036,7 +2372,7 @@
     initAmbientBokeh();
     initLetterSection();
     initCakeSection();
-    initVoiceNoteSection(audioManager);
+    const voiceController = initVoiceNoteSection(audioManager);
     initClosingSection();
     initScrollReveal();
     initCardScrollHints();
@@ -2045,5 +2381,7 @@
     if (coverController) {
       window.GannaGift.openCover = coverController.open;
     }
+
+    initSitePreloader(audioManager, voiceController);
   });
 })();
