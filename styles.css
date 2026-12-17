@@ -3,6 +3,14 @@
    Mobile-first RTL Arabic architecture (max-width: 430px centered on desktop)
    ========================================================================== */
 
+@font-face {
+  font-family: 'Layla Ruqaa';
+  src: url('assets/fonts/LaylaRuqaa.ttf') format('truetype');
+  font-display: swap;
+  font-weight: 100 900;
+  font-style: normal;
+}
+
 :root {
   /* Core Brand Palette */
   --cream-paper: #FAF5EC;
@@ -17,10 +25,10 @@
   --ink-muted: #755E43;
   --desktop-backdrop: #E9DEC9;
 
-  /* Upgraded Luxury Typography (Zero letter-spacing on all Arabic text) */
-  --font-poem: 'Noto Naskh Arabic', serif;
-  --font-heading: 'El Messiri', sans-serif;
-  --font-ui: 'Readex Pro', -apple-system, BlinkMacSystemFont, sans-serif;
+  /* Luxury Typography (Local Layla Ruqaa for all Arabic; Cinzel/Cormorant for English & numerals) */
+  --font-poem: 'Layla Ruqaa', serif;
+  --font-heading: 'Layla Ruqaa', serif;
+  --font-ui: 'Layla Ruqaa', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sig-caps: 'Cinzel', Georgia, serif;
   --font-sig-initial: 'Cormorant Garamond', Georgia, serif;
 
@@ -202,7 +210,7 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .preloader-subtitle {
   font-family: var(--font-heading);
-  font-size: 0.98rem;
+  font-size: 1.14rem;
   font-weight: 500;
   line-height: 1.6;
   letter-spacing: 0;
@@ -455,7 +463,7 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .ribbon-hint__text {
   font-family: var(--font-ui);
-  font-size: 0.84rem;
+  font-size: 1rem;
   font-weight: 500;
   color: var(--ink-brown);
   letter-spacing: 0;
@@ -774,7 +782,7 @@ body.is-preloader-active .cover-ribbon-ui {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 0;
 }
 
 .ink-row {
@@ -789,7 +797,7 @@ body.is-preloader-active .cover-ribbon-ui {
   position: relative;
   display: inline-block;
   max-width: 100%;
-  padding: 2.5px 3px;
+  padding: 1.5px 3px;
 }
 
 .ink-text {
@@ -801,12 +809,12 @@ body.is-preloader-active .cover-ribbon-ui {
   will-change: clip-path;
 }
 
-/* Classical Arabic Poem — Noto Naskh Arabic (Fits Cleanly Inside Blank Parchment Center) */
+/* Classical Arabic Poem — Layla Ruqaa (Fits Cleanly Inside Blank Parchment Center) */
 .ink-text--poem {
   font-family: var(--font-poem);
-  font-size: clamp(14.5px, 3.95vw, 16.5px);
-  font-weight: 600;
-  line-height: 1.75;
+  font-size: clamp(17px, 4.7vw, 20px);
+  font-weight: 500;
+  line-height: 1.65;
   color: var(--ink-brown);
   letter-spacing: 0;
   text-shadow: 0 0.5px 0 rgba(255, 252, 245, 0.72);
@@ -907,20 +915,20 @@ body.is-preloader-active .cover-ribbon-ui {
   transform: scaleX(1);
 }
 
-/* Warm Personal Message (2 Lines — El Messiri) */
+/* Warm Personal Message (2 Lines — Layla Ruqaa) */
 .letter-note {
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 0;
 }
 
 .ink-text--note {
   font-family: var(--font-heading);
-  font-size: clamp(11.5px, 3.05vw, 13.5px);
+  font-size: clamp(14px, 3.8vw, 16.5px);
   font-weight: 500;
-  line-height: 1.68;
+  line-height: 1.62;
   color: #5C4426;
   letter-spacing: 0;
   text-wrap: balance;
@@ -1083,7 +1091,7 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .scroll-hint__label {
   font-family: var(--font-ui);
-  font-size: 0.74rem;
+  font-size: 0.88rem;
   font-weight: 500;
   color: var(--ink-muted);
   letter-spacing: 0;
@@ -1188,7 +1196,7 @@ body.is-preloader-active .cover-ribbon-ui {
   padding: 6px 14px;
   color: var(--ink-muted);
   font-family: var(--font-ui);
-  font-size: 0.72rem;
+  font-size: 0.88rem;
   font-weight: 500;
   letter-spacing: 0;
   opacity: 0.88;
@@ -1232,7 +1240,7 @@ body.is-preloader-active .cover-ribbon-ui {
   gap: 5px;
   cursor: pointer;
   font-family: var(--font-ui);
-  font-size: 0.65rem;
+  font-size: 0.78rem;
   font-weight: 500;
   letter-spacing: 0;
   color: var(--royal-gold);
@@ -1258,17 +1266,17 @@ body.is-preloader-active .cover-ribbon-ui {
   transform: translate3d(-50%, 0, 0) scale(0.94);
 }
 
-/* Arched Metallic Antique-Gold Arabic Title (El Messiri — Unbroken Ligatures) */
+/* Arched Metallic Antique-Gold Arabic Title (Layla Ruqaa — Unbroken Ligatures) */
 .cake-arched-title {
   display: inline-flex;
   align-items: flex-end;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   margin-top: 4px;
   margin-bottom: -10px;
   font-family: var(--font-heading);
-  font-size: clamp(1.18rem, 5vw, 1.44rem);
-  font-weight: 700;
+  font-size: clamp(1.42rem, 5.9vw, 1.74rem);
+  font-weight: 600;
   line-height: 1.45;
   letter-spacing: 0;
   padding: 4px 2px;
@@ -1539,7 +1547,7 @@ body.is-preloader-active .cover-ribbon-ui {
     0 6px 16px rgba(78, 56, 30, 0.10);
   color: var(--ink-brown);
   font-family: var(--font-ui);
-  font-size: clamp(0.78rem, 3.3vw, 0.88rem);
+  font-size: clamp(0.94rem, 3.9vw, 1.06rem);
   font-weight: 500;
   letter-spacing: 0;
   will-change: transform, opacity;
@@ -1562,8 +1570,8 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .cake-wish-reveal {
   font-family: var(--font-heading);
-  font-size: clamp(0.98rem, 4.1vw, 1.14rem);
-  font-weight: 600;
+  font-size: clamp(1.16rem, 4.8vw, 1.36rem);
+  font-weight: 500;
   line-height: 1.7;
   letter-spacing: 0;
   color: var(--ink-brown);
@@ -1647,8 +1655,8 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .voice-title {
   font-family: var(--font-heading);
-  font-size: clamp(1.22rem, 5vw, 1.48rem);
-  font-weight: 700;
+  font-size: clamp(1.48rem, 6.1vw, 1.82rem);
+  font-weight: 600;
   line-height: 1.45;
   letter-spacing: 0;
   padding: 2px 4px;
@@ -1905,9 +1913,9 @@ body.is-preloader-active .cover-ribbon-ui {
 }
 
 .voice-time {
-  font-family: var(--font-ui);
+  font-family: var(--font-sig-caps), -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
@@ -1916,7 +1924,7 @@ body.is-preloader-active .cover-ribbon-ui {
 .voice-pill-label {
   position: absolute;
   left: 50%;
-  bottom: -13px;
+  bottom: -14px;
   transform: translateX(-50%);
   z-index: 4;
   appearance: none;
@@ -1925,7 +1933,7 @@ body.is-preloader-active .cover-ribbon-ui {
   max-width: calc(100% - 14px);
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 4.5px 14px;
+  padding: 5px 16px;
   border-radius: 999px;
   background: linear-gradient(180deg, #E8CE96 0%, #CCA55B 55%, #B58C3E 100%);
   border: 1.1px solid #967029;
@@ -1933,7 +1941,7 @@ body.is-preloader-active .cover-ribbon-ui {
     0 4px 12px rgba(78, 56, 30, 0.20),
     inset 0 1px 0 rgba(255, 249, 232, 0.78);
   font-family: var(--font-ui);
-  font-size: 0.68rem;
+  font-size: 0.84rem;
   font-weight: 500;
   letter-spacing: 0;
   color: var(--ink-brown);
@@ -2221,10 +2229,10 @@ body.is-preloader-active .cover-ribbon-ui {
   opacity: 0.94;
 }
 
-/* Opening Heading — El Messiri 600, Metallic Antique Gold */
+/* Opening Heading — Layla Ruqaa, Metallic Antique Gold */
 .closing-opening-heading {
   font-family: var(--font-heading);
-  font-size: clamp(1.06rem, 4.4vw, 1.28rem);
+  font-size: clamp(1.28rem, 5.3vw, 1.54rem);
   font-weight: 600;
   line-height: 1.55;
   letter-spacing: 0;
@@ -2237,7 +2245,7 @@ body.is-preloader-active .cover-ribbon-ui {
   filter: drop-shadow(0 1px 1px rgba(78, 56, 30, 0.12));
 }
 
-/* Four Heartfelt Literary Paragraphs — Noto Naskh Arabic, Deep Espresso Ink */
+/* Four Heartfelt Literary Paragraphs — Layla Ruqaa, Deep Espresso Ink */
 .closing-letter-paragraphs {
   width: 100%;
   display: flex;
@@ -2247,9 +2255,9 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .closing-letter-paragraphs p {
   font-family: var(--font-poem);
-  font-size: clamp(0.88rem, 3.65vw, 1rem);
+  font-size: clamp(1.08rem, 4.5vw, 1.24rem);
   font-weight: 500;
-  line-height: 1.9;
+  line-height: 1.85;
   letter-spacing: 0;
   color: #4A3319;
   margin: 0;
@@ -2274,8 +2282,8 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .closing-love-word {
   font-family: var(--font-heading);
-  font-size: clamp(1.55rem, 6.4vw, 1.92rem);
-  font-weight: 700;
+  font-size: clamp(1.88rem, 7.6vw, 2.32rem);
+  font-weight: 600;
   line-height: 1.35;
   letter-spacing: 0;
   padding: 2px 4px;
@@ -2717,19 +2725,19 @@ body.is-preloader-active .cover-ribbon-ui {
 }
 
 .player-time {
-  font-family: var(--font-ui);
+  font-family: var(--font-sig-caps), -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
   line-height: 1.15;
 }
 
 .player-status {
   font-family: var(--font-ui);
-  font-size: 0.68rem;
-  font-weight: 400;
+  font-size: 0.80rem;
+  font-weight: 500;
   letter-spacing: 0;
   color: var(--royal-gold);
   text-align: center;
@@ -2830,7 +2838,7 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .playlist-popover__title {
   font-family: var(--font-heading);
-  font-size: 0.96rem;
+  font-size: 1.12rem;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--ink-brown);
@@ -2838,7 +2846,7 @@ body.is-preloader-active .cover-ribbon-ui {
 
 .playlist-popover__count {
   font-family: var(--font-ui);
-  font-size: 0.70rem;
+  font-size: 0.84rem;
   color: var(--royal-gold);
   font-weight: 500;
   letter-spacing: 0;
@@ -2905,8 +2913,9 @@ body.is-preloader-active .cover-ribbon-ui {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 0.70rem;
-  font-weight: 500;
+  font-family: var(--font-sig-caps), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.68rem;
+  font-weight: 600;
   color: var(--royal-gold);
   background: rgba(250, 245, 236, 0.8);
   border: 1px solid rgba(182, 141, 64, 0.32);
@@ -2925,7 +2934,7 @@ body.is-preloader-active .cover-ribbon-ui {
 }
 
 .playlist-item__name {
-  font-size: 0.84rem;
+  font-size: 1rem;
   font-weight: 500;
   letter-spacing: 0;
   color: var(--ink-brown);
@@ -2935,7 +2944,7 @@ body.is-preloader-active .cover-ribbon-ui {
 }
 
 .playlist-item__sub {
-  font-size: 0.68rem;
+  font-size: 0.82rem;
   letter-spacing: 0;
   color: var(--ink-muted);
   white-space: nowrap;
@@ -2951,7 +2960,8 @@ body.is-preloader-active .cover-ribbon-ui {
 }
 
 .playlist-item__dur {
-  font-size: 0.70rem;
+  font-family: var(--font-sig-caps), -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.68rem;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   direction: ltr;

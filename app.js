@@ -2510,12 +2510,25 @@
     }
 
     function preloadFonts() {
-      if (!document.fonts || !document.fonts.ready) {
+      if (!document.fonts) {
+        updateTaskProgress('fonts', 1);
+        return Promise.resolve();
+      }
+      const fontTasks = [];
+      if (typeof document.fonts.load === 'function') {
+        fontTasks.push(
+          document.fonts.load('16px "Layla Ruqaa"').catch(() => {})
+        );
+      }
+      if (document.fonts.ready) {
+        fontTasks.push(document.fonts.ready.catch(() => {}));
+      }
+      if (fontTasks.length === 0) {
         updateTaskProgress('fonts', 1);
         return Promise.resolve();
       }
       return Promise.race([
-        document.fonts.ready.catch(() => {}),
+        Promise.all(fontTasks),
         new Promise((resolve) => window.setTimeout(resolve, 4500)),
       ]).then(() => {
         updateTaskProgress('fonts', 1);
