@@ -68,35 +68,40 @@
 
   /* ========================================================================
      Reusable AudioManager
+     - Normal volume: 1.0 (100%) | Duck volume: 0.30 (30%)
      - Smooth volume fade-in (startWithFadeIn)
      - Play / Pause / Next / Prev / Seek / Auto-advance
-     - duckForVoiceNote() (0.85 -> 0.06 in 350ms) & unduckAfterVoiceNote() (0.06 -> 0.85 in 650ms)
+     - duckForVoiceNote() (current -> 0.30 in 350ms, never pauses)
+     - unduckAfterVoiceNote() (current -> 1.0 in 600ms on voice pause/ended)
      - Android/Desktop: native <audio> with smooth rAF volume animation
-     - iOS Safari (read-only audio.volume): Web Audio AudioBufferSourceNode -> GainNode -> destination
-       decoded from cached ArrayBuffer (with automatic <audio> fallback)
-     - Graceful missing-file handling without console errors
+     - iOS (read-only audio.volume): ONE shared AudioContext routing both
+       bgSource -> bgGainNode -> destination and voiceSource -> voiceGainNode -> destination
+     - Plain <audio> fallback ONLY if Web Audio API is completely unavailable
      ======================================================================== */
 
   class AudioManager {
     constructor(playlist = [], options = {}) {
       this.playlist = Array.isArray(playlist) ? playlist.slice() : [];
-      this.targetVolume = typeof options.volume === 'number' ? clamp(options.volume, 0, 1) : 0.85;
-      this.duckVolume = 0.06;
+      this.targetVolume = typeof options.volume === 'number' ? clamp(options.volume, 0, 1) : 1.0;
+      this.duckVolume = 0.30;
       this.currentIndex = 0;
       this.isPlaying = false;
       this.isDucked = false;
 
       this._preDuckVolume = this.targetVolume;
       this._fadeFrameId = null;
+      this._fadeTimeoutId = null;
       this._listeners = new Map();
       this._unavailable = new Set();
       this._durations = new Map();
       this._hasLoadedSrc = false;
 
-      // iOS Web Audio Buffer Engine (decodes ArrayBuffer directly to AudioBufferSourceNode)
+      // Shared iOS Web Audio Engine (AudioBufferSourceNode -> GainNode -> destination)
       this._audioCtx = null;
       this._gainNode = null;
       this._bufferSource = null;
+      this._webAudioBroken = false;
+      this._didSilentUnlock = false;
       this._rawBuffers = new Map();
       this._decodedBuffers = new Map();
       this._decodePromises = new Map();
@@ -106,6 +111,11 @@
       this._waPlayToken = 0;
       this._usingWebAudio = false;
       this._volumeWritable = null;
+
+      // Shared decoded buffer cache for Voice Note (surprise.mp3) on iOS
+      this._voiceRawBuffer = null;
+      this._voiceDecodedBuffer = null;
+      this._voiceDecodePromise = null;
 
       this.audio = new Audio();
       this.audio.preload = 'none';
@@ -214,12 +224,50 @@
     }
 
     _shouldUseWebAudio() {
+      if (this._webAudioBroken) return false;
       return !this._isAudioVolumeWritable() && Boolean(window.AudioContext || window.webkitAudioContext);
     }
 
+    shouldUseWebAudio() {
+      return this._shouldUseWebAudio();
+    }
+
     /**
-     * Must ONLY be called inside trusted user gestures (pointerdown / touchend / click),
-     * NEVER inside pointermove. Sets iOS audioSession to 'playback' and unlocks AudioContext.
+     * Lazily initializes ONE shared AudioContext (even while suspended) so
+     * audioCtx.decodeAudioData() can pre-decode song1.mp3 and surprise.mp3
+     * during the preloader before the first user gesture.
+     */
+    _ensureSharedAudioContext() {
+      if (!this._shouldUseWebAudio()) return null;
+      if (this._audioCtx && this._gainNode) return this._audioCtx;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        this._webAudioBroken = true;
+        return null;
+      }
+
+      try {
+        this._audioCtx = new AudioCtx();
+        this._gainNode = this._audioCtx.createGain();
+        this._gainNode.gain.value = this.isDucked ? this.duckVolume : this.targetVolume;
+        this._gainNode.connect(this._audioCtx.destination);
+        return this._audioCtx;
+      } catch (_) {
+        this._audioCtx = null;
+        this._gainNode = null;
+        this._webAudioBroken = true;
+        return null;
+      }
+    }
+
+    getSharedAudioContext() {
+      return this._ensureSharedAudioContext();
+    }
+
+    /**
+     * Must ONLY be called inside trusted user gestures (pointerdown / touchstart / click),
+     * NEVER inside pointermove. Sets iOS audioSession to 'playback' and resumes the shared AudioContext.
      */
     unlockAudioContext() {
       if (typeof navigator !== 'undefined' && navigator.audioSession) {
@@ -228,43 +276,109 @@
         } catch (_) {}
       }
 
-      if (!this._shouldUseWebAudio()) return false;
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return false;
+      const ctx = this._ensureSharedAudioContext();
+      if (!ctx) return false;
 
       try {
-        if (!this._audioCtx) {
-          this._audioCtx = new AudioCtx();
-          this._gainNode = this._audioCtx.createGain();
-          this._gainNode.gain.value = this.isDucked ? this.duckVolume : this.targetVolume;
-          this._gainNode.connect(this._audioCtx.destination);
-        }
-
-        if (this._audioCtx.state === 'suspended') {
-          const p = this._audioCtx.resume();
+        if (ctx.state === 'suspended') {
+          const p = ctx.resume();
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
 
-        // Warm decode of current track immediately if raw ArrayBuffer is already cached
+        // One-time silent 1-sample buffer poke inside first gesture to ensure iOS WebKit unlocks cleanly
+        if (!this._didSilentUnlock) {
+          this._didSilentUnlock = true;
+          try {
+            const silentBuf = ctx.createBuffer(1, 1, 22050);
+            const silentSrc = ctx.createBufferSource();
+            silentSrc.buffer = silentBuf;
+            silentSrc.connect(ctx.destination);
+            silentSrc.start(0);
+          } catch (_) {}
+        }
+
+        // Kick off decoding if raw buffers arrived earlier
         if (this._rawBuffers.has(this.currentIndex) && !this._decodedBuffers.has(this.currentIndex)) {
           this._getOrDecodeBuffer(this.currentIndex).catch(() => {});
         }
+        if (this._voiceRawBuffer && !this._voiceDecodedBuffer) {
+          this.getOrDecodeVoiceBuffer().catch(() => {});
+        }
         return true;
       } catch (_) {
-        this._audioCtx = null;
-        this._gainNode = null;
         return false;
       }
     }
 
+    _decodeRawBuffer(ctx, rawArrayBuffer) {
+      // Pass a fresh slice copy because decodeAudioData detaches its input ArrayBuffer
+      const copy = rawArrayBuffer.slice(0);
+      return new Promise((resolve, reject) => {
+        const res = ctx.decodeAudioData(copy, resolve, reject);
+        if (res && typeof res.then === 'function') {
+          res.then(resolve, reject);
+        }
+      });
+    }
+
     setCachedTrackArrayBuffer(index, arrayBuffer) {
-      if (!arrayBuffer || index < 0 || index >= this.playlist.length) return;
+      if (!arrayBuffer || index < 0 || index >= this.playlist.length) return Promise.resolve(null);
       this._rawBuffers.set(index, arrayBuffer);
-      // If AudioContext is already unlocked, decode immediately
-      if (this._audioCtx && !this._decodedBuffers.has(index)) {
-        this._getOrDecodeBuffer(index).catch(() => {});
+      if (this._shouldUseWebAudio() && !this._decodedBuffers.has(index)) {
+        return this._getOrDecodeBuffer(index).catch(() => null);
       }
+      return Promise.resolve(null);
+    }
+
+    setCachedVoiceArrayBuffer(arrayBuffer) {
+      if (!arrayBuffer) return Promise.resolve(null);
+      this._voiceRawBuffer = arrayBuffer;
+      if (this._shouldUseWebAudio() && !this._voiceDecodedBuffer) {
+        return this.getOrDecodeVoiceBuffer().catch(() => null);
+      }
+      return Promise.resolve(null);
+    }
+
+    getDecodedVoiceBuffer() {
+      return this._voiceDecodedBuffer;
+    }
+
+    getVoiceDuration() {
+      return this._voiceDecodedBuffer && Number.isFinite(this._voiceDecodedBuffer.duration)
+        ? this._voiceDecodedBuffer.duration
+        : 0;
+    }
+
+    async getOrDecodeVoiceBuffer() {
+      if (this._voiceDecodedBuffer) return this._voiceDecodedBuffer;
+      if (this._voiceDecodePromise) return this._voiceDecodePromise;
+
+      const ctx = this._ensureSharedAudioContext();
+      if (!ctx) return null;
+
+      this._voiceDecodePromise = (async () => {
+        try {
+          let raw = this._voiceRawBuffer;
+          if (!raw) {
+            const resp = await fetch(VOICE_NOTE_SRC, { cache: 'force-cache' });
+            if (!resp.ok) throw new Error('Voice note fetch failed');
+            raw = await resp.arrayBuffer();
+            this._voiceRawBuffer = raw;
+          }
+          const decoded = await this._decodeRawBuffer(ctx, raw);
+          this._voiceDecodedBuffer = decoded;
+          this._emit('voicemetadata', {
+            duration: Number.isFinite(decoded.duration) ? decoded.duration : 0,
+          });
+          return decoded;
+        } catch (_) {
+          return null;
+        } finally {
+          this._voiceDecodePromise = null;
+        }
+      })();
+
+      return this._voiceDecodePromise;
     }
 
     async _getOrDecodeBuffer(index) {
@@ -274,7 +388,9 @@
       if (this._decodePromises.has(index)) {
         return this._decodePromises.get(index);
       }
-      if (!this._audioCtx) return null;
+
+      const ctx = this._ensureSharedAudioContext();
+      if (!ctx) return null;
 
       const track = this.playlist[index];
       if (!track || !track.src) return null;
@@ -288,14 +404,7 @@
             raw = await resp.arrayBuffer();
             this._rawBuffers.set(index, raw);
           }
-          // Pass a fresh slice copy because decodeAudioData detaches its input ArrayBuffer
-          const copy = raw.slice(0);
-          const decoded = await new Promise((resolve, reject) => {
-            const res = this._audioCtx.decodeAudioData(copy, resolve, reject);
-            if (res && typeof res.then === 'function') {
-              res.then(resolve, reject);
-            }
-          });
+          const decoded = await this._decodeRawBuffer(ctx, raw);
           this._decodedBuffers.set(index, decoded);
           if (Number.isFinite(decoded.duration)) {
             this._durations.set(index, decoded.duration);
@@ -355,37 +464,14 @@
           currentTime: this.getCurrentTime(),
           duration: this.getDuration(),
         });
-      }, 250);
+      }, 200);
     }
 
-    async _playViaWebAudio({ fadeIn = false, fadeDuration = 700 } = {}) {
-      if (!this.unlockAudioContext() || !this._audioCtx || !this._gainNode) {
-        return false;
-      }
+    _startDecodedWebAudioTrack(decoded, trackIndex, { fadeIn = false, fadeDuration = 700 } = {}) {
+      if (!this._audioCtx || !this._gainNode || !decoded) return false;
 
-      const token = ++this._waPlayToken;
-      const trackIndex = this.currentIndex;
-
-      // Ensure fallback HTML audio element stays paused
+      // Guarantee zero double audio: fallback HTML audio element is strictly paused
       this.audio.pause();
-
-      const decoded = await this._getOrDecodeBuffer(trackIndex);
-      if (token !== this._waPlayToken || trackIndex !== this.currentIndex) {
-        return true; // Superseded cleanly by another play/pause/track action
-      }
-      if (!decoded) {
-        return false; // Trigger automatic <audio> fallback
-      }
-
-      if (this._audioCtx.state === 'suspended') {
-        try {
-          await this._audioCtx.resume();
-        } catch (_) {}
-      }
-      if (token !== this._waPlayToken || trackIndex !== this.currentIndex) {
-        return true;
-      }
-
       this._stopWebAudioSource(false);
       this._usingWebAudio = true;
 
@@ -439,6 +525,51 @@
       return true;
     }
 
+    async _playViaWebAudio({ fadeIn = false, fadeDuration = 700 } = {}) {
+      if (!this.unlockAudioContext() || !this._audioCtx || !this._gainNode) {
+        return false;
+      }
+
+      const token = ++this._waPlayToken;
+      const trackIndex = this.currentIndex;
+
+      // Ensure fallback HTML audio element is strictly paused (zero double audio)
+      this.audio.pause();
+
+      // Fast synchronous path when AudioBuffer is already decoded (song1 preloaded in initSitePreloader)
+      if (this._decodedBuffers.has(trackIndex)) {
+        return this._startDecodedWebAudioTrack(
+          this._decodedBuffers.get(trackIndex),
+          trackIndex,
+          { fadeIn, fadeDuration }
+        );
+      }
+
+      // On-demand fetch + decode path (e.g., song2)
+      const decoded = await this._getOrDecodeBuffer(trackIndex);
+      if (token !== this._waPlayToken || trackIndex !== this.currentIndex) {
+        return true; // Superseded cleanly by another play/pause/track action
+      }
+      if (!decoded) {
+        this.isPlaying = false;
+        this._unavailable.add(trackIndex);
+        this._emit('statechange', { isPlaying: false, index: trackIndex });
+        this._emit('unavailable', { index: trackIndex, track: this.getCurrentTrack() });
+        return true; // Handled on Web Audio path — never trigger parallel <audio> playback on iOS
+      }
+
+      if (this._audioCtx.state === 'suspended') {
+        try {
+          await this._audioCtx.resume();
+        } catch (_) {}
+      }
+      if (token !== this._waPlayToken || trackIndex !== this.currentIndex) {
+        return true;
+      }
+
+      return this._startDecodedWebAudioTrack(decoded, trackIndex, { fadeIn, fadeDuration });
+    }
+
     _getCurrentLevel() {
       if (this._usingWebAudio && this._gainNode && this._audioCtx) {
         return clamp(this._gainNode.gain.value, 0, 1);
@@ -448,7 +579,7 @@
 
     _setImmediateLevel(level) {
       const val = clamp(level, 0, 1);
-      if (this._gainNode && this._audioCtx && (this._usingWebAudio || !this._isAudioVolumeWritable())) {
+      if (this._gainNode && this._audioCtx && (this._usingWebAudio || this._shouldUseWebAudio())) {
         const now = this._audioCtx.currentTime;
         this._gainNode.gain.cancelScheduledValues(now);
         this._gainNode.gain.setValueAtTime(val, now);
@@ -464,10 +595,14 @@
         cancelAnimationFrame(this._fadeFrameId);
         this._fadeFrameId = null;
       }
+      if (this._fadeTimeoutId !== null) {
+        window.clearTimeout(this._fadeTimeoutId);
+        this._fadeTimeoutId = null;
+      }
       if (this._gainNode && this._audioCtx) {
         try {
           const now = this._audioCtx.currentTime;
-          const current = this._gainNode.gain.value;
+          const current = clamp(this._gainNode.gain.value, 0, 1);
           this._gainNode.gain.cancelScheduledValues(now);
           this._gainNode.gain.setValueAtTime(current, now);
         } catch (_) {}
@@ -479,7 +614,7 @@
       const startVol = clamp(from, 0, 1);
       const endVol = clamp(to, 0, 1);
 
-      // iOS Safari Web Audio GainNode smooth linear ramp
+      // iOS Web Audio GainNode smooth linear ramp
       if (this._usingWebAudio && this._gainNode && this._audioCtx) {
         const now = this._audioCtx.currentTime;
         const durationSec = Math.max(0, (durationMs || 0) / 1000);
@@ -491,7 +626,10 @@
           this._gainNode.gain.setValueAtTime(endVol, now);
         }
         if (typeof onComplete === 'function') {
-          window.setTimeout(onComplete, durationMs || 0);
+          this._fadeTimeoutId = window.setTimeout(() => {
+            this._fadeTimeoutId = null;
+            onComplete();
+          }, durationMs || 0);
         }
         return;
       }
@@ -613,16 +751,21 @@
 
     /**
      * Smoothly start playback with a gentle volume fade-in.
-     * Uses Web Audio AudioBufferSourceNode on iOS Safari and <audio> on Android/Desktop.
+     * Uses shared Web Audio AudioBufferSourceNode on iOS and native <audio> on Android/Desktop.
+     * Falls back to plain <audio> ONLY if Web Audio API is completely unavailable.
      */
     async startWithFadeIn(durationMs = 1800) {
       if (this.playlist.length === 0) return false;
 
       if (this._shouldUseWebAudio()) {
         const started = await this._playViaWebAudio({ fadeIn: true, fadeDuration: durationMs });
-        if (started) return true;
+        if (started || this._shouldUseWebAudio()) return started;
         this._usingWebAudio = false;
       }
+
+      // Guarantee zero double audio before touching HTMLAudioElement
+      this._stopWebAudioSource(false);
+      this._usingWebAudio = false;
 
       if (!this._ensureTrackSourceAttached()) return false;
       this._cancelFade();
@@ -651,9 +794,13 @@
 
       if (this._shouldUseWebAudio()) {
         const started = await this._playViaWebAudio({ fadeIn: false });
-        if (started) return true;
+        if (started || this._shouldUseWebAudio()) return started;
         this._usingWebAudio = false;
       }
+
+      // Guarantee zero double audio before touching HTMLAudioElement
+      this._stopWebAudioSource(false);
+      this._usingWebAudio = false;
 
       if (!this._ensureTrackSourceAttached()) return false;
       this._cancelFade();
@@ -770,7 +917,7 @@
       if (!Number.isFinite(seconds) || duration <= 0) return;
       const target = clamp(seconds, 0, duration);
 
-      if (this._usingWebAudio) {
+      if (this._usingWebAudio || this._shouldUseWebAudio()) {
         this._waOffset = target;
         if (this.isPlaying) {
           this._playViaWebAudio({ fadeIn: false });
@@ -798,27 +945,31 @@
     }
 
     /**
-     * Smoothly ducks background music to 6% (0.06, ~-24 dB) over 350ms while keeping it
-     * playing continuously underneath surprise.mp3 (never calls .pause()).
+     * Smoothly ducks background music from current level down to 30% (0.30) over 350ms
+     * ONLY while surprise.mp3 is playing (NEVER calls .pause()).
      */
-    duckForVoiceNote(targetLevel = 0.06, durationMs = 350) {
-      if (this.isDucked) return;
-
+    duckForVoiceNote(targetLevel = 0.30, durationMs = 350) {
       const duckTarget = clamp(targetLevel, 0, 1);
-      const current = this._getCurrentLevel();
-      this._preDuckVolume = current > duckTarget + 0.05 ? current : this.targetVolume;
+      this.duckVolume = duckTarget;
+      this._preDuckVolume = this.targetVolume;
+
+      if (this.isDucked) return;
       this.isDucked = true;
 
-      if (!this.isPlaying) return;
+      if (!this.isPlaying) {
+        this._setImmediateLevel(duckTarget);
+        return;
+      }
 
+      const current = this._getCurrentLevel();
       this._fadeVolume(current, duckTarget, durationMs);
     }
 
     /**
-     * Smoothly fades background music back up to its normal level (0.85) over 650ms
+     * Smoothly fades background music back up to 100% (1.0) over 600ms
      * once surprise.mp3 ends or is paused.
      */
-    unduckAfterVoiceNote(durationMs = 650) {
+    unduckAfterVoiceNote(durationMs = 600) {
       if (!this.isDucked) return;
       this.isDucked = false;
 
@@ -1902,8 +2053,10 @@
      Section 3: Voice Note Surprise (#section-voice)
      - 27 vertical metallic-gold waveform bars + filigree play medallion
      - Wired to VOICE_NOTE_SRC ('assets/audio/surprise.mp3')
-     - Smoothly pauses/resumes window.GannaGift.audioManager with zero overlap
-     - Graceful missing-file handling: zero console errors + gentle gold toast
+     - Android/Desktop: standard HTMLAudioElement + smooth rAF bg ducking (1.0 -> 0.30 in 350ms, back to 1.0 in 600ms)
+     - iOS: routes voiceSource -> voiceGainNode (1.0) -> destination on the SAME shared AudioContext
+       as AudioManager so bgGainNode ducks cleanly with zero OS session conflicts
+     - Plain <audio> fallback ONLY if Web Audio API is completely unavailable
      ======================================================================== */
 
   function initVoiceNoteSection(audioManager) {
@@ -1944,10 +2097,30 @@
       waveformEl.appendChild(frag);
     }
 
-    // Dedicated iOS-compatible <audio> using real relative URL (never blob: URL)
-    const voiceAudio = new Audio();
-    voiceAudio.preload = 'metadata';
-    voiceAudio.src = VOICE_NOTE_SRC;
+    function getAudioMgr() {
+      return (window.GannaGift && window.GannaGift.audioManager) || audioManager;
+    }
+
+    function shouldUseSharedWebAudio() {
+      const mgr = getAudioMgr();
+      return Boolean(mgr && typeof mgr.shouldUseWebAudio === 'function' && mgr.shouldUseWebAudio());
+    }
+
+    // Standard HTML5 <audio> used ONLY on Android/Desktop (or if Web Audio API is completely unavailable)
+    let voiceAudio = null;
+    if (!shouldUseSharedWebAudio()) {
+      voiceAudio = new Audio();
+      voiceAudio.preload = 'metadata';
+      voiceAudio.src = VOICE_NOTE_SRC;
+    }
+
+    // Shared Web Audio state (iOS path: voiceSource -> voiceGainNode -> ctx.destination)
+    let voiceGainNode = null;
+    let voiceSource = null;
+    let voiceOffset = 0;
+    let voiceStartedAt = 0;
+    let voiceTickId = null;
+    let voicePlayToken = 0;
 
     let isVoicePlaying = false;
     let isDragging = false;
@@ -1982,93 +2155,308 @@
     }
 
     function getVoiceDuration() {
-      return Number.isFinite(voiceAudio.duration) && voiceAudio.duration > 0 ? voiceAudio.duration : 0;
+      if (shouldUseSharedWebAudio()) {
+        const mgr = getAudioMgr();
+        return mgr && typeof mgr.getVoiceDuration === 'function' ? mgr.getVoiceDuration() : 0;
+      }
+      return voiceAudio && Number.isFinite(voiceAudio.duration) && voiceAudio.duration > 0
+        ? voiceAudio.duration
+        : 0;
+    }
+
+    function getVoiceCurrentTime() {
+      if (shouldUseSharedWebAudio()) {
+        const dur = getVoiceDuration();
+        const mgr = getAudioMgr();
+        const ctx = mgr && typeof mgr.getSharedAudioContext === 'function' ? mgr.getSharedAudioContext() : null;
+        if (isVoicePlaying && ctx) {
+          const live = voiceOffset + (ctx.currentTime - voiceStartedAt);
+          return dur > 0 ? clamp(live, 0, dur) : Math.max(0, live);
+        }
+        return voiceOffset;
+      }
+      return voiceAudio && Number.isFinite(voiceAudio.currentTime) ? voiceAudio.currentTime : 0;
     }
 
     function duckBgMusic() {
-      const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
+      const mgr = getAudioMgr();
       if (mgr && typeof mgr.duckForVoiceNote === 'function') {
-        mgr.duckForVoiceNote(0.06, 350);
+        mgr.duckForVoiceNote(0.30, 350);
       }
     }
 
-    function unduckBgMusic(fadeDuration = 650) {
-      const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
+    function unduckBgMusic(fadeDuration = 600) {
+      const mgr = getAudioMgr();
       if (mgr && typeof mgr.unduckAfterVoiceNote === 'function') {
         mgr.unduckAfterVoiceNote(fadeDuration);
       }
     }
 
+    function stopVoiceWebAudio(preserveOffset = false) {
+      if (voiceTickId !== null) {
+        window.clearInterval(voiceTickId);
+        voiceTickId = null;
+      }
+
+      if (preserveOffset && isVoicePlaying) {
+        const mgr = getAudioMgr();
+        const ctx = mgr && typeof mgr.getSharedAudioContext === 'function' ? mgr.getSharedAudioContext() : null;
+        if (ctx) {
+          const dur = getVoiceDuration();
+          const elapsed = voiceOffset + (ctx.currentTime - voiceStartedAt);
+          voiceOffset = dur > 0 ? clamp(elapsed, 0, dur) : Math.max(0, elapsed);
+        }
+      }
+
+      if (voiceSource) {
+        try {
+          voiceSource.onended = null;
+          voiceSource.stop();
+          voiceSource.disconnect();
+        } catch (_) {}
+        voiceSource = null;
+      }
+    }
+
+    function startVoiceWebAudioBuffer(decoded) {
+      const mgr = getAudioMgr();
+      const ctx = mgr && typeof mgr.getSharedAudioContext === 'function' ? mgr.getSharedAudioContext() : null;
+      if (!ctx || !decoded) return false;
+
+      if (!voiceGainNode) {
+        voiceGainNode = ctx.createGain();
+        voiceGainNode.gain.value = 1.0;
+        voiceGainNode.connect(ctx.destination);
+      } else {
+        const now = ctx.currentTime;
+        voiceGainNode.gain.cancelScheduledValues(now);
+        voiceGainNode.gain.setValueAtTime(1.0, now);
+      }
+
+      stopVoiceWebAudio(false);
+
+      const dur = Number.isFinite(decoded.duration) && decoded.duration > 0 ? decoded.duration : 0;
+      const startOffset = dur > 0 ? clamp(voiceOffset, 0, Math.max(0, dur - 0.05)) : 0;
+
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(voiceGainNode);
+
+      src.onended = () => {
+        if (voiceSource !== src) return;
+        voiceSource = null;
+        if (voiceTickId !== null) {
+          window.clearInterval(voiceTickId);
+          voiceTickId = null;
+        }
+        voiceOffset = 0;
+        setPlayingUI(false);
+        setVoiceProgressVisual(0, 0, dur);
+        unduckBgMusic(600);
+      };
+
+      voiceSource = src;
+      voiceOffset = startOffset;
+      voiceStartedAt = ctx.currentTime;
+      src.start(0, startOffset);
+      setPlayingUI(true);
+      setVoiceProgressVisual(dur > 0 ? startOffset / dur : 0, startOffset, dur);
+
+      voiceTickId = window.setInterval(() => {
+        if (!isVoicePlaying) {
+          window.clearInterval(voiceTickId);
+          voiceTickId = null;
+          return;
+        }
+        if (isDragging) return;
+        const cur = getVoiceCurrentTime();
+        const total = getVoiceDuration();
+        setVoiceProgressVisual(total > 0 ? cur / total : 0, cur, total);
+      }, 200);
+
+      return true;
+    }
+
+    async function playVoiceViaSharedWebAudio() {
+      const mgr = getAudioMgr();
+      if (!mgr) return;
+
+      const token = ++voicePlayToken;
+
+      // Fast synchronous path if surprise.mp3 was already decoded during preloader
+      const readyBuffer = typeof mgr.getDecodedVoiceBuffer === 'function' ? mgr.getDecodedVoiceBuffer() : null;
+      if (readyBuffer) {
+        if (!startVoiceWebAudioBuffer(readyBuffer)) {
+          setPlayingUI(false);
+          unduckBgMusic(600);
+        }
+        return;
+      }
+
+      // On-demand decode fallback if preloader didn't finish decoding yet
+      setPlayingUI(true);
+      const decoded = typeof mgr.getOrDecodeVoiceBuffer === 'function'
+        ? await mgr.getOrDecodeVoiceBuffer()
+        : null;
+
+      if (token !== voicePlayToken) return;
+      if (!decoded) {
+        setPlayingUI(false);
+        unduckBgMusic(600);
+        return;
+      }
+
+      const ctx = mgr.getSharedAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch (_) {}
+      }
+      if (token !== voicePlayToken) return;
+
+      if (!startVoiceWebAudioBuffer(decoded)) {
+        setPlayingUI(false);
+        unduckBgMusic(600);
+      }
+    }
+
+    function seekVoiceTo(targetSeconds) {
+      const dur = getVoiceDuration();
+      if (!Number.isFinite(targetSeconds) || dur <= 0) return;
+      const target = clamp(targetSeconds, 0, dur);
+
+      if (shouldUseSharedWebAudio()) {
+        voiceOffset = target;
+        setVoiceProgressVisual(target / dur, target, dur);
+        if (isVoicePlaying) {
+          const mgr = getAudioMgr();
+          const buf = mgr && typeof mgr.getDecodedVoiceBuffer === 'function' ? mgr.getDecodedVoiceBuffer() : null;
+          if (buf) {
+            startVoiceWebAudioBuffer(buf);
+          }
+        }
+        return;
+      }
+
+      if (voiceAudio) {
+        try {
+          voiceAudio.currentTime = target;
+        } catch (_) {}
+        setVoiceProgressVisual(target / dur, target, dur);
+      }
+    }
+
     function toggleVoicePlayback() {
-      const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
+      const mgr = getAudioMgr();
       if (mgr && typeof mgr.unlockAudioContext === 'function') {
         mgr.unlockAudioContext();
+      }
+
+      // iOS Shared AudioContext Path
+      if (shouldUseSharedWebAudio()) {
+        if (isVoicePlaying) {
+          voicePlayToken += 1;
+          stopVoiceWebAudio(true);
+          setPlayingUI(false);
+          unduckBgMusic(600);
+          return;
+        }
+
+        // Duck background music smoothly to 30% over 350ms while voice plays at 100%
+        duckBgMusic();
+        playVoiceViaSharedWebAudio();
+        return;
+      }
+
+      // Android / Desktop HTMLAudioElement Path (or fallback if Web Audio is completely unavailable)
+      if (!voiceAudio) {
+        voiceAudio = new Audio();
+        voiceAudio.preload = 'metadata';
+        voiceAudio.src = VOICE_NOTE_SRC;
+        bindHtmlVoiceEvents();
       }
 
       if (isVoicePlaying) {
         voiceAudio.pause();
         setPlayingUI(false);
-        unduckBgMusic(650);
+        unduckBgMusic(600);
         return;
       }
 
-      // Smoothly duck background music to 6% (~-24 dB) while keeping it playing continuously
+      // Smoothly duck background music to 30% over 350ms while keeping it playing continuously
       duckBgMusic();
 
       if (!voiceAudio.getAttribute('src')) {
         voiceAudio.src = VOICE_NOTE_SRC;
       }
 
-      // Call play() DIRECTLY inside the user click/touch event for instant iOS Safari playback
+      // Call play() directly inside the user click/touch event
       const playPromise = voiceAudio.play();
       setPlayingUI(true);
 
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
           setPlayingUI(false);
-          unduckBgMusic(650);
+          unduckBgMusic(600);
         });
       }
     }
 
-    // Bind Voice Audio Events
-    voiceAudio.addEventListener('loadedmetadata', () => {
-      const dur = getVoiceDuration();
-      setVoiceProgressVisual(0, voiceAudio.currentTime || 0, dur);
-    });
+    function bindHtmlVoiceEvents() {
+      if (!voiceAudio) return;
 
-    voiceAudio.addEventListener('play', () => {
-      setPlayingUI(true);
-      duckBgMusic();
-    });
+      voiceAudio.addEventListener('loadedmetadata', () => {
+        const dur = getVoiceDuration();
+        setVoiceProgressVisual(0, voiceAudio.currentTime || 0, dur);
+      });
 
-    voiceAudio.addEventListener('pause', () => {
-      if (!voiceAudio.ended) {
+      voiceAudio.addEventListener('play', () => {
+        setPlayingUI(true);
+        duckBgMusic();
+      });
+
+      voiceAudio.addEventListener('pause', () => {
+        if (!voiceAudio.ended) {
+          setPlayingUI(false);
+          unduckBgMusic(600);
+        }
+      });
+
+      voiceAudio.addEventListener('timeupdate', () => {
+        if (isDragging) return;
+        const dur = getVoiceDuration();
+        const cur = Number.isFinite(voiceAudio.currentTime) ? voiceAudio.currentTime : 0;
+        setVoiceProgressVisual(dur > 0 ? cur / dur : 0, cur, dur);
+      });
+
+      voiceAudio.addEventListener('ended', () => {
         setPlayingUI(false);
-        unduckBgMusic(650);
-      }
-    });
+        setVoiceProgressVisual(0, 0, getVoiceDuration());
+        voiceAudio.currentTime = 0;
+        unduckBgMusic(600);
+      });
 
-    voiceAudio.addEventListener('timeupdate', () => {
-      if (isDragging) return;
-      const dur = getVoiceDuration();
-      const cur = Number.isFinite(voiceAudio.currentTime) ? voiceAudio.currentTime : 0;
-      setVoiceProgressVisual(dur > 0 ? cur / dur : 0, cur, dur);
-    });
+      voiceAudio.addEventListener('error', () => {
+        if (isVoicePlaying) {
+          setPlayingUI(false);
+          unduckBgMusic(600);
+        }
+      });
+    }
 
-    voiceAudio.addEventListener('ended', () => {
-      setPlayingUI(false);
-      setVoiceProgressVisual(0, 0, getVoiceDuration());
-      voiceAudio.currentTime = 0;
-      unduckBgMusic(650);
-    });
+    if (voiceAudio) {
+      bindHtmlVoiceEvents();
+    }
 
-    voiceAudio.addEventListener('error', () => {
-      if (isVoicePlaying) {
-        setPlayingUI(false);
-        unduckBgMusic(650);
-      }
-    });
+    // Update iOS duration display as soon as preloader decodes surprise.mp3
+    const initialMgr = getAudioMgr();
+    if (initialMgr && typeof initialMgr.on === 'function') {
+      initialMgr.on('voicemetadata', ({ duration }) => {
+        if (!isDragging && !isVoicePlaying && duration > 0) {
+          setVoiceProgressVisual(0, voiceOffset, duration);
+        }
+      });
+    }
 
     // Play/Pause triggers (both medallion button and gold pill label)
     btnVoicePlay.addEventListener('click', toggleVoicePlayback);
@@ -2117,9 +2505,7 @@
         }
         const dur = getVoiceDuration();
         if (dur > 0) {
-          try {
-            voiceAudio.currentTime = dragRatio * dur;
-          } catch (_) {}
+          seekVoiceTo(dragRatio * dur);
         }
       };
 
@@ -2131,15 +2517,15 @@
         if (dur <= 0) return;
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          voiceAudio.currentTime = clamp(voiceAudio.currentTime + 5, 0, dur);
+          seekVoiceTo(getVoiceCurrentTime() + 5);
         } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          voiceAudio.currentTime = clamp(voiceAudio.currentTime - 5, 0, dur);
+          seekVoiceTo(getVoiceCurrentTime() - 5);
         }
       });
     }
 
-    setVoiceProgressVisual(0, 0, 0);
+    setVoiceProgressVisual(0, 0, getVoiceDuration());
   }
 
   /* ========================================================================
@@ -2542,8 +2928,17 @@
     }
 
     async function preloadVoiceNote() {
-      // Warm browser HTTP cache ONLY — keep voiceAudio.src on 'assets/audio/surprise.mp3'
-      await fetchArrayBufferWithProgress(VOICE_NOTE_SRC, 'audio:surprise', false);
+      const needWebAudio = Boolean(
+        audioManager && typeof audioManager.shouldUseWebAudio === 'function' && audioManager.shouldUseWebAudio()
+      );
+      // Warm HTTP cache on Android/Desktop; keep ArrayBuffer + pre-decode on shared AudioContext on iOS
+      const arrayBuffer = await fetchArrayBufferWithProgress(VOICE_NOTE_SRC, 'audio:surprise', needWebAudio);
+      if (needWebAudio && arrayBuffer && typeof audioManager.setCachedVoiceArrayBuffer === 'function') {
+        await Promise.race([
+          audioManager.setCachedVoiceArrayBuffer(arrayBuffer),
+          new Promise((resolve) => window.setTimeout(resolve, 3500)),
+        ]);
+      }
     }
 
     async function preloadFirstSong() {
@@ -2551,10 +2946,16 @@
         updateTaskProgress('audio:song1', 1);
         return;
       }
-      // Cache song1.mp3 ArrayBuffer inside AudioManager for instant iOS Web Audio decoding
-      const arrayBuffer = await fetchArrayBufferWithProgress(PLAYLIST[0].src, 'audio:song1', true);
-      if (arrayBuffer && audioManager && typeof audioManager.setCachedTrackArrayBuffer === 'function') {
-        audioManager.setCachedTrackArrayBuffer(0, arrayBuffer);
+      const needWebAudio = Boolean(
+        audioManager && typeof audioManager.shouldUseWebAudio === 'function' && audioManager.shouldUseWebAudio()
+      );
+      // Warm HTTP cache on Android/Desktop; keep ArrayBuffer + pre-decode on shared AudioContext on iOS
+      const arrayBuffer = await fetchArrayBufferWithProgress(PLAYLIST[0].src, 'audio:song1', needWebAudio);
+      if (needWebAudio && arrayBuffer && typeof audioManager.setCachedTrackArrayBuffer === 'function') {
+        await Promise.race([
+          audioManager.setCachedTrackArrayBuffer(0, arrayBuffer),
+          new Promise((resolve) => window.setTimeout(resolve, 4000)),
+        ]);
       }
     }
 
@@ -2584,7 +2985,7 @@
      ======================================================================== */
 
   document.addEventListener('DOMContentLoaded', () => {
-    const audioManager = new AudioManager(PLAYLIST, { volume: 0.85 });
+    const audioManager = new AudioManager(PLAYLIST, { volume: 1.0 });
 
     // Expose cleanly for sections (cover reveal, voice note, etc.)
     window.audioManager = audioManager;
@@ -2594,15 +2995,15 @@
       audioManager,
     };
 
-    // Unlock iOS Web Audio Context cleanly on first valid user gesture (never on pointermove)
+    // Unlock shared iOS AudioContext synchronously on first valid user gesture (never pointermove)
     const unlockOnce = () => {
       audioManager.unlockAudioContext();
       window.removeEventListener('pointerdown', unlockOnce);
-      window.removeEventListener('touchend', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
       window.removeEventListener('click', unlockOnce);
     };
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
-    window.addEventListener('touchend', unlockOnce, { passive: true });
+    window.addEventListener('touchstart', unlockOnce, { passive: true });
     window.addEventListener('click', unlockOnce, { passive: true });
 
     initMediaPlayer(audioManager);
