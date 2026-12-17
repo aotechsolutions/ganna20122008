@@ -422,14 +422,30 @@
      * Smoothly pauses background music when a voice note starts playing,
      * remembering whether music was playing so we can restore it cleanly.
      */
-    pauseForVoiceNote(fadeDuration = 420) {
+    pauseForVoiceNote(fadeDuration = 320) {
       if (!this.isVoiceNoteActive) {
         this.wasPlayingBeforeVoiceNote = this.isPlaying;
       }
       this.isVoiceNoteActive = true;
 
       if (this.isPlaying) {
-        this.pause({ fadeOut: true, fadeDuration });
+        // Check if platform supports programmatic volume (iOS Safari volume is read-only)
+        let canFade = false;
+        try {
+          const prev = this.audio.volume;
+          const probe = prev > 0.5 ? prev - 0.05 : prev + 0.05;
+          this.audio.volume = probe;
+          canFade = Math.abs(this.audio.volume - probe) < 0.01;
+          this.audio.volume = prev;
+        } catch (_) {
+          canFade = false;
+        }
+
+        if (canFade) {
+          this.pause({ fadeOut: true, fadeDuration });
+        } else {
+          this.pause({ fadeOut: false });
+        }
       }
     }
 
@@ -889,13 +905,20 @@
     let startY = 0;
     let maxMove = 0;
     let lastSparkleTime = 0;
-    let failsafeTimer = null;
+    let videoStartTimer = null;
+    let videoTotalTimer = null;
+    let hasSeekedToStart = false;
 
-    // Defer full video buffering until after the lightweight cover image paints cleanly
+    // Defer full video buffering until right after the lightweight cover image paints cleanly
     function startDeferredVideoBuffering() {
       if (!coverVideo || hasTriggered) return;
       if (coverVideo.preload !== 'auto') {
         coverVideo.preload = 'auto';
+        if (coverVideo.readyState < 2) {
+          try {
+            coverVideo.load();
+          } catch (_) {}
+        }
       }
     }
 
@@ -912,17 +935,20 @@
 
     if (coverPosterImg) {
       if (coverPosterImg.complete) {
-        window.setTimeout(startDeferredVideoBuffering, 250);
+        window.setTimeout(startDeferredVideoBuffering, 120);
       } else {
         coverPosterImg.addEventListener('load', () => {
-          window.setTimeout(startDeferredVideoBuffering, 200);
+          window.setTimeout(startDeferredVideoBuffering, 100);
         }, { once: true });
       }
     } else {
-      window.setTimeout(startDeferredVideoBuffering, 300);
+      window.setTimeout(startDeferredVideoBuffering, 150);
     }
 
     if (coverVideo) {
+      coverVideo.muted = true;
+      coverVideo.playsInline = true;
+
       if (coverVideo.readyState >= 1) {
         paintInitialFrame();
       } else {
@@ -977,9 +1003,10 @@
     function finishCoverReveal() {
       if (hasFinishedReveal) return;
       hasFinishedReveal = true;
-      window.clearTimeout(failsafeTimer);
+      window.clearTimeout(videoStartTimer);
+      window.clearTimeout(videoTotalTimer);
 
-      // Smooth 0.55s cross-fade directly onto Section 1 (letter-open.jpg.jpeg)
+      // Smooth 0.55s cross-fade directly onto Section 1 (letter-open.jpg)
       coverOverlay.classList.add('is-fading-out');
 
       // Unlock scrolling cleanly
@@ -1006,8 +1033,23 @@
       }, 580);
     }
 
+    function jumpToUntieStart() {
+      if (!coverVideo || hasSeekedToStart || hasFinishedReveal) return;
+      if (coverVideo.readyState >= 1) {
+        hasSeekedToStart = true;
+        try {
+          if (coverVideo.currentTime < VIDEO_START_OFFSET) {
+            coverVideo.currentTime = VIDEO_START_OFFSET;
+          }
+        } catch (_) {}
+      }
+    }
+
     function handleVideoProgress() {
       if (!coverVideo || hasFinishedReveal) return;
+      if (coverVideo.currentTime > 0.15) {
+        window.clearTimeout(videoStartTimer);
+      }
       if (coverVideo.currentTime >= VIDEO_HANDOFF_TIME) {
         coverVideo.removeEventListener('timeupdate', handleVideoProgress);
         finishCoverReveal();
@@ -1043,27 +1085,42 @@
         return;
       }
 
+      // Ensure iOS Safari inline muted playback attributes right before play()
+      coverVideo.muted = true;
+      coverVideo.playsInline = true;
+      coverVideo.preload = 'auto';
+
       // Listen for seamless handoff at 3.85s (or video end as backup)
       coverVideo.addEventListener('timeupdate', handleVideoProgress);
       coverVideo.addEventListener('ended', finishCoverReveal, { once: true });
+      coverVideo.addEventListener('playing', () => {
+        window.clearTimeout(videoStartTimer);
+        coverOverlay.classList.add('is-video-ready');
+        jumpToUntieStart();
+      }, { once: true });
 
-      // Jump directly to 0.65s so bow untying begins immediately with zero delay
-      try {
-        coverVideo.currentTime = VIDEO_START_OFFSET;
-      } catch (_) {}
+      // Jump to 0.65s right away if metadata is already ready
+      jumpToUntieStart();
 
+      // Call play() synchronously inside user gesture for iOS Safari
       const playPromise = coverVideo.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          // Graceful fallback if video playback is ever unavailable
-          finishCoverReveal();
+          // Give mobile network 2.5s startup fallback rather than instantly cutting
         });
       }
 
-      // Safety fallback in case a device stalls video decoding
-      failsafeTimer = window.setTimeout(() => {
+      // 2.5s startup safety fallback so video has time to start on mobile networks
+      videoStartTimer = window.setTimeout(() => {
+        if (!hasFinishedReveal && (coverVideo.paused || coverVideo.currentTime <= 0.15)) {
+          finishCoverReveal();
+        }
+      }, 2500);
+
+      // Total safety cap in case playback ever stalls mid-stream
+      videoTotalTimer = window.setTimeout(() => {
         finishCoverReveal();
-      }, 4800);
+      }, 6000);
     }
 
     function handlePointerDown(e) {
@@ -1554,7 +1611,6 @@
     const progressTrack = document.getElementById('voiceProgressTrack');
     const timeCurrentEl = document.getElementById('voiceTimeCurrent');
     const timeDurationEl = document.getElementById('voiceTimeDuration');
-    const voiceToast = document.getElementById('voiceToast');
 
     if (!voicePlayer || !btnVoicePlay) return;
 
@@ -1585,25 +1641,14 @@
       waveformEl.appendChild(frag);
     }
 
-    // Dedicated Audio instance — deferred load on tap keeps console 100% clean while surprise.mp3 is absent
+    // Dedicated iOS-compatible Audio instance preloading genuine MP3 metadata cleanly
     const voiceAudio = new Audio();
-    voiceAudio.preload = 'none';
+    voiceAudio.preload = 'metadata';
+    voiceAudio.src = VOICE_NOTE_SRC;
 
-    let hasLoadedSource = false;
     let isVoicePlaying = false;
     let isDragging = false;
     let dragRatio = 0;
-    let toastTimer = null;
-
-    function showToast(message) {
-      if (!voiceToast) return;
-      window.clearTimeout(toastTimer);
-      if (message) voiceToast.textContent = message;
-      voiceToast.classList.add('is-visible');
-      toastTimer = window.setTimeout(() => {
-        voiceToast.classList.remove('is-visible');
-      }, 3200);
-    }
 
     function setPlayingUI(playing) {
       isVoicePlaying = playing;
@@ -1651,7 +1696,7 @@
       }
     }
 
-    async function toggleVoicePlayback() {
+    function toggleVoicePlayback() {
       if (isVoicePlaying) {
         voiceAudio.pause();
         setPlayingUI(false);
@@ -1659,26 +1704,22 @@
         return;
       }
 
-      // Immediately pause background music on user tap for zero overlap
+      // Pause/duck background music synchronously inside tap gesture
       pauseBgMusic();
 
-      if (!hasLoadedSource) {
+      if (!voiceAudio.getAttribute('src')) {
         voiceAudio.src = VOICE_NOTE_SRC;
-        hasLoadedSource = true;
       }
 
-      try {
-        await voiceAudio.play();
-        setPlayingUI(true);
-      } catch (_) {
-        // File missing (assets/audio/surprise.mp3 not yet added) or playback unavailable
-        hasLoadedSource = false;
-        voiceAudio.removeAttribute('src');
-        setPlayingUI(false);
-        setVoiceProgressVisual(0, 0, 0);
-        // Restore background music smoothly without breaking AudioManager
-        resumeBgMusic(380);
-        showToast('المفاجأة الصوتية قريباً');
+      // Call play() DIRECTLY inside the user click/touch event for instant iOS Safari playback
+      const playPromise = voiceAudio.play();
+      setPlayingUI(true);
+
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          setPlayingUI(false);
+          resumeBgMusic(350);
+        });
       }
     }
 
@@ -1686,6 +1727,16 @@
     voiceAudio.addEventListener('loadedmetadata', () => {
       const dur = getVoiceDuration();
       setVoiceProgressVisual(0, voiceAudio.currentTime || 0, dur);
+    });
+
+    voiceAudio.addEventListener('play', () => {
+      setPlayingUI(true);
+    });
+
+    voiceAudio.addEventListener('pause', () => {
+      if (!voiceAudio.ended) {
+        setPlayingUI(false);
+      }
     });
 
     voiceAudio.addEventListener('timeupdate', () => {
@@ -1705,10 +1756,8 @@
     voiceAudio.addEventListener('error', () => {
       if (isVoicePlaying) {
         setPlayingUI(false);
-        resumeBgMusic(380);
+        resumeBgMusic(350);
       }
-      hasLoadedSource = false;
-      setVoiceProgressVisual(0, 0, 0);
     });
 
     // If user manually resumes bottom music dock while voice note is playing, pause voice note to avoid overlap
