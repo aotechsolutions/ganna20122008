@@ -301,6 +301,12 @@ body.is-preloader-active .cover-ribbon-ui {
   pointer-events: none;
   user-select: none;
   -webkit-user-drag: none;
+  opacity: 1;
+  transition: opacity 0.16s ease;
+}
+
+.cover-overlay.is-video-playing-frames .cover-poster-img {
+  opacity: 0;
 }
 
 /* Exact same 100% x 100dvh object-fit: cover framing as Section 1 letter-open.jpg */
@@ -315,12 +321,14 @@ body.is-preloader-active .cover-ribbon-ui {
   background: transparent;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.16s ease;
 }
 
 .cover-overlay.is-video-ready .cover-video,
-.cover-overlay.is-playing-video .cover-video {
+.cover-overlay.is-playing-video .cover-video,
+.cover-overlay.is-video-playing-frames .cover-video {
   opacity: 1;
+  z-index: 3;
 }
 
 /* Interactive Ribbon Pull & Tap UI Layer */

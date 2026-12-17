@@ -1383,12 +1383,15 @@
 
   /* ========================================================================
      Full-Screen Seamless Video-Powered Cover (#cover-overlay + open.mp4)
+     - #1 Priority: plays open.mp4 cleanly from 0.0s to its natural finish
      - Keeps coverVideo.src on real relative URL ('assets/video/open.mp4')
-       so iOS Safari HTTP byte-range playback works reliably
-     - Unlocks AudioContext strictly on pointerdown / touchend / click (never pointermove)
-     - Plays coverVideo cleanly from 0 synchronously inside tap/pull release gesture
-     - Cross-fades cleanly onto Section 1 at currentTime >= 4.25s (or ended),
-       unlocks scroll, reveals bottom player dock, and dispatches 'cardOpened'
+     - Primes coverVideo & AudioContext on pointerdown / touchstart (never pointermove)
+     - Starts coverVideo.play() synchronously inside pointerup / touchend / click
+     - Brings #coverVideo on top (opacity: 1; z-index: 3) on play and hides #coverPosterImg
+       once playing / timeupdate (currentTime > 0.05) fires
+     - Calls finishCoverReveal() ONLY on video 'ended' (or final 0.2s of finite duration)
+     - If play() is rejected by browser, resets to interactive cover for next tap (never skips);
+       only falls back to finishCoverReveal() on an actual media 'error' event
      ======================================================================== */
 
   function initOpeningCover(audioManager) {
@@ -1406,8 +1409,8 @@
       return null;
     }
 
-    const DRAG_THRESHOLD = 52;
-    const TAP_MAX_MOVE = 16;
+    const DRAG_THRESHOLD = 48;
+    const TAP_MAX_MOVE = 18;
 
     let hasTriggered = false;
     let hasFinishedReveal = false;
@@ -1418,14 +1421,18 @@
     let maxMove = 0;
     let hasMetDragThreshold = false;
     let lastSparkleTime = 0;
-    let videoStartTimer = null;
-    let videoTotalTimer = null;
 
-    if (coverVideo) {
+    function primeCoverVideo() {
+      if (!coverVideo) return;
       coverVideo.muted = true;
       coverVideo.defaultMuted = true;
       coverVideo.playsInline = true;
+      coverVideo.setAttribute('playsinline', '');
+      coverVideo.setAttribute('webkit-playsinline', '');
+      coverVideo.preload = 'auto';
     }
+
+    primeCoverVideo();
 
     function spawnGoldDust(x, y, options = {}) {
       if (!sparkleStage) return;
@@ -1462,11 +1469,35 @@
       }
     }
 
+    function markVideoFramesVisible() {
+      if (hasFinishedReveal) return;
+      coverOverlay.classList.add('is-video-ready', 'is-video-playing-frames');
+    }
+
+    function resetCoverToInteractive() {
+      if (hasFinishedReveal) return;
+      hasTriggered = false;
+      isPointerDown = false;
+      activePointerId = null;
+      hasMetDragThreshold = false;
+      coverOverlay.classList.remove(
+        'is-playing-video',
+        'is-video-ready',
+        'is-video-playing-frames',
+        'is-dragging'
+      );
+    }
+
     function finishCoverReveal() {
       if (hasFinishedReveal) return;
       hasFinishedReveal = true;
-      window.clearTimeout(videoStartTimer);
-      window.clearTimeout(videoTotalTimer);
+
+      if (coverVideo) {
+        coverVideo.removeEventListener('timeupdate', handleVideoProgress);
+        coverVideo.removeEventListener('playing', handleVideoPlaying);
+        coverVideo.removeEventListener('ended', handleVideoEnded);
+        coverVideo.removeEventListener('error', handleVideoError);
+      }
 
       // Smooth 0.55s cross-fade directly onto Section 1 (letter-open.jpg)
       coverOverlay.classList.add('is-fading-out');
@@ -1495,89 +1526,126 @@
       }, 580);
     }
 
+    function handleVideoPlaying() {
+      if (hasFinishedReveal) return;
+      markVideoFramesVisible();
+    }
+
     function handleVideoProgress() {
       if (!coverVideo || hasFinishedReveal) return;
-      if (coverVideo.currentTime > 0.1) {
-        window.clearTimeout(videoStartTimer);
+      if (coverVideo.currentTime > 0.05) {
+        markVideoFramesVisible();
       }
       const dur = coverVideo.duration;
-      const handoffAt = Number.isFinite(dur) && dur > 1 ? dur - 0.35 : 4.4;
-      if (coverVideo.currentTime >= handoffAt) {
-        coverVideo.removeEventListener('timeupdate', handleVideoProgress);
+      if (Number.isFinite(dur) && dur > 1 && coverVideo.currentTime >= dur - 0.2) {
         finishCoverReveal();
       }
     }
 
-    function triggerOpenSequence() {
-      if (hasTriggered) {
-        ensureAudioStarted();
+    function handleVideoEnded() {
+      finishCoverReveal();
+    }
+
+    function handleVideoError() {
+      // Fall back to letter ONLY if the video fires an actual unplayable media error
+      if (hasTriggered && !hasFinishedReveal) {
+        finishCoverReveal();
+      }
+    }
+
+    if (coverVideo) {
+      coverVideo.addEventListener('playing', handleVideoPlaying);
+      coverVideo.addEventListener('timeupdate', handleVideoProgress);
+      coverVideo.addEventListener('ended', handleVideoEnded);
+      coverVideo.addEventListener('error', handleVideoError);
+    }
+
+    function attemptVideoPlay() {
+      if (!coverVideo || hasFinishedReveal) return;
+
+      // Actual media error already present: fall back cleanly
+      if (coverVideo.error) {
+        finishCoverReveal();
         return;
       }
-      hasTriggered = true;
-      isPointerDown = false;
-      activePointerId = null;
+
+      primeCoverVideo();
+
+      // Play cleanly from 0.0s (avoid unnecessary seek if already at 0)
+      if (coverVideo.paused && coverVideo.currentTime > 0.05 && !coverVideo.ended) {
+        try {
+          coverVideo.currentTime = 0;
+        } catch (_) {}
+      }
+
+      // Bring #coverVideo on top immediately (opacity: 1; z-index: 3;)
+      coverOverlay.classList.add('is-playing-video');
+
+      const playPromise = coverVideo.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.then(() => {
+          if (!hasFinishedReveal) {
+            coverOverlay.classList.add('is-video-ready');
+          }
+        }).catch(() => {
+          // If browser rejected play() (e.g. Low Power Mode or strict gesture rule),
+          // DO NOT skip to the letter — restore cover & ribbon so next tap starts video immediately
+          if (!hasFinishedReveal && coverVideo.paused) {
+            resetCoverToInteractive();
+          }
+        });
+      }
+    }
+
+    function triggerOpenSequence() {
+      if (hasFinishedReveal) return;
 
       // Start background music synchronously inside trusted user gesture
       ensureAudioStarted();
 
+      if (hasTriggered) {
+        // If a prior drag/gesture left the video paused, start it immediately now
+        if (coverVideo && coverVideo.paused) {
+          attemptVideoPlay();
+        }
+        return;
+      }
+
+      hasTriggered = true;
+      isPointerDown = false;
+      activePointerId = null;
+      hasMetDragThreshold = false;
       coverOverlay.classList.remove('is-dragging');
-      coverOverlay.classList.add('is-playing-video');
 
       if (!coverVideo) {
         finishCoverReveal();
         return;
       }
 
-      const prefersReduced =
-        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (prefersReduced) {
-        finishCoverReveal();
-        return;
-      }
-
-      // Ensure iOS Safari inline muted playback attributes right before play() from 0
-      coverVideo.muted = true;
-      coverVideo.defaultMuted = true;
-      coverVideo.playsInline = true;
-      coverVideo.preload = 'auto';
-
-      coverVideo.addEventListener('timeupdate', handleVideoProgress);
-      coverVideo.addEventListener('ended', finishCoverReveal, { once: true });
-      coverVideo.addEventListener('playing', () => {
-        window.clearTimeout(videoStartTimer);
-        coverOverlay.classList.add('is-video-ready');
-      }, { once: true });
-
-      // Call play() cleanly from 0 synchronously inside the user gesture
-      const playPromise = coverVideo.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          // Allow startup fallback timer to handle gracefully
-        });
-      }
-
-      // 2.5s startup safety fallback so video has time to start on mobile networks
-      videoStartTimer = window.setTimeout(() => {
-        if (!hasFinishedReveal && (coverVideo.paused || coverVideo.currentTime <= 0.1)) {
-          finishCoverReveal();
-        }
-      }, 2500);
-
-      // Total safety cap in case playback ever stalls mid-stream
-      videoTotalTimer = window.setTimeout(() => {
-        finishCoverReveal();
-      }, 6500);
+      attemptVideoPlay();
     }
 
-    function handlePointerDown(e) {
-      if (hasTriggered) return;
-      if (e.button !== undefined && e.button !== 0) return;
-
-      // Unlock AudioContext cleanly inside pointerdown (valid iOS gesture, never inside pointermove)
+    function handleTouchStart() {
+      if (hasFinishedReveal) return;
+      primeCoverVideo();
       const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
       if (mgr && typeof mgr.unlockAudioContext === 'function') {
         mgr.unlockAudioContext();
       }
+    }
+
+    function handlePointerDown(e) {
+      if (hasFinishedReveal) return;
+      if (e.button !== undefined && e.button !== 0) return;
+
+      // Prime coverVideo & unlock AudioContext inside pointerdown (never inside pointermove)
+      primeCoverVideo();
+      const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
+      if (mgr && typeof mgr.unlockAudioContext === 'function') {
+        mgr.unlockAudioContext();
+      }
+
+      if (hasTriggered) return;
 
       isPointerDown = true;
       activePointerId = e.pointerId;
@@ -1595,14 +1663,14 @@
     }
 
     function handlePointerMove(e) {
-      if (!isPointerDown || hasTriggered) return;
+      if (!isPointerDown || hasTriggered || hasFinishedReveal) return;
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
 
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
       maxMove = Math.max(maxMove, Math.hypot(dx, dy));
 
-      // Gentle golden sparkle trail following the finger/pointer
+      // Gentle golden sparkle trail following the finger/pointer (never call play() here)
       const now = performance.now();
       if (sparkleStage && now - lastSparkleTime >= 38 && Math.abs(dx) > 6) {
         lastSparkleTime = now;
@@ -1621,8 +1689,12 @@
     }
 
     function handlePointerUp(e) {
+      if (hasFinishedReveal) return;
       if (hasTriggered) {
         ensureAudioStarted();
+        if (coverVideo && coverVideo.paused) {
+          attemptVideoPlay();
+        }
         return;
       }
       if (!isPointerDown) return;
@@ -1639,9 +1711,43 @@
       }
 
       const dx = e.clientX - startX;
-      // Trigger strictly inside pointerup (trusted user gesture on iOS Safari)
+      // Trigger strictly inside pointerup (trusted user gesture)
       if (hasMetDragThreshold || Math.abs(dx) >= DRAG_THRESHOLD || maxMove <= TAP_MAX_MOVE) {
         triggerOpenSequence();
+      }
+    }
+
+    function handleTouchEnd() {
+      if (hasFinishedReveal) return;
+      if (hasTriggered) {
+        ensureAudioStarted();
+        if (coverVideo && coverVideo.paused) {
+          attemptVideoPlay();
+        }
+        return;
+      }
+      if (hasMetDragThreshold) {
+        triggerOpenSequence();
+      }
+    }
+
+    function handleRibbonClick() {
+      if (hasFinishedReveal) return;
+      if (!hasTriggered) {
+        triggerOpenSequence();
+      } else {
+        ensureAudioStarted();
+        if (coverVideo && coverVideo.paused) {
+          attemptVideoPlay();
+        }
+      }
+    }
+
+    function handleOverlayResumeGesture() {
+      if (hasFinishedReveal) return;
+      if (hasTriggered && coverVideo && coverVideo.paused) {
+        ensureAudioStarted();
+        attemptVideoPlay();
       }
     }
 
@@ -1661,12 +1767,20 @@
 
     [ribbonHotspot, ribbonHint].forEach((el) => {
       if (!el) return;
+      el.addEventListener('touchstart', handleTouchStart, { passive: true });
       el.addEventListener('pointerdown', handlePointerDown);
       el.addEventListener('pointermove', handlePointerMove);
       el.addEventListener('pointerup', handlePointerUp);
+      el.addEventListener('touchend', handleTouchEnd, { passive: true });
+      el.addEventListener('click', handleRibbonClick);
       el.addEventListener('pointercancel', handlePointerCancel);
       el.addEventListener('keydown', handleKeyActivate);
     });
+
+    // Guaranteed fallback gesture hooks on coverOverlay if video remained paused after drag
+    coverOverlay.addEventListener('pointerup', handleOverlayResumeGesture);
+    coverOverlay.addEventListener('touchend', handleOverlayResumeGesture, { passive: true });
+    coverOverlay.addEventListener('click', handleOverlayResumeGesture);
 
     window.scrollTo(0, 0);
 
@@ -2671,14 +2785,13 @@
 
   /* ========================================================================
      Full-Screen Real 100% Asset Preloader (#site-preloader)
+     - #1 Priority: buffers #coverVideo (assets/video/open.mp4) FIRST via
+       coverVideo.load() and waits for canplaythrough / readyState >= 3
+       (12s generous timeout, NEVER assigns a blob: URL)
      - Decodes all 10 images into memory via new Image() + img.decode()
-     - Fetches open.mp4 & surprise.mp3 to warm browser HTTP cache while keeping
-       real relative URLs on <video> and <audio> (required for iOS Safari)
-     - Fetches song1.mp3 into an ArrayBuffer cached inside AudioManager for
-       instant iOS Web Audio decoding & smooth GainNode ducking
-     - Awaits document.fonts.ready
+     - Preloads Layla Ruqaa font via document.fonts.load() + document.fonts.ready
+     - Fetches song1.mp3 & surprise.mp3 (and pre-decodes on iOS shared AudioContext)
      - Smoothly fills the golden SVG heart from bottom to top (0% -> 100%)
-     - Safe 15s global failsafe so it never hangs on a dropped connection
      ======================================================================== */
 
   function initSitePreloader(audioManager) {
@@ -2694,12 +2807,16 @@
 
     const HEART_BOTTOM_Y = 86;
     const HEART_TOP_Y = 14;
-    const GLOBAL_TIMEOUT_MS = 15000;
+    const VIDEO_PRELOAD_TIMEOUT_MS = 12000;
+    const GLOBAL_TIMEOUT_MS = 18000;
     const PER_ASSET_TIMEOUT_MS = 12000;
 
-    // Weighted progress map summing cleanly to 100
+    // Weighted progress map summing cleanly to 100 (video:open is #1 priority)
     const taskWeights = new Map();
     const taskProgress = new Map();
+
+    taskWeights.set('video:open', 30);
+    taskProgress.set('video:open', 0);
 
     PRELOAD_IMAGES.forEach((src) => {
       taskWeights.set(`img:${src}`, 2);
@@ -2708,13 +2825,10 @@
     taskWeights.set('fonts', 6);
     taskProgress.set('fonts', 0);
 
-    taskWeights.set('video:open', 18);
-    taskProgress.set('video:open', 0);
-
     taskWeights.set('audio:surprise', 8);
     taskProgress.set('audio:surprise', 0);
 
-    taskWeights.set('audio:song1', 48);
+    taskWeights.set('audio:song1', 36);
     taskProgress.set('audio:song1', 0);
 
     let totalWeight = 0;
@@ -2921,10 +3035,102 @@
       });
     }
 
-    async function preloadCoverVideo() {
-      // Warm browser HTTP cache & drive progress ONLY — keep coverVideo.src on 'assets/video/open.mp4'
-      // so iOS Safari byte-range playback works reliably (never assign a blob: URL to <video>)
-      await fetchArrayBufferWithProgress(COVER_VIDEO_SRC, 'video:open', false);
+    function preloadCoverVideo() {
+      const coverVideo = document.getElementById('coverVideo');
+      if (!coverVideo) {
+        updateTaskProgress('video:open', 1);
+        return Promise.resolve();
+      }
+
+      // Keep real relative URL 'assets/video/open.mp4' (NEVER assign a blob: URL)
+      coverVideo.muted = true;
+      coverVideo.defaultMuted = true;
+      coverVideo.playsInline = true;
+      coverVideo.setAttribute('playsinline', '');
+      coverVideo.setAttribute('webkit-playsinline', '');
+      coverVideo.preload = 'auto';
+
+      if (coverVideo.readyState >= 3) {
+        updateTaskProgress('video:open', 1);
+        return Promise.resolve();
+      }
+
+      return new Promise((resolve) => {
+        let settled = false;
+
+        const cleanup = () => {
+          window.clearTimeout(timer);
+          coverVideo.removeEventListener('canplaythrough', onReady);
+          coverVideo.removeEventListener('canplay', onCanPlay);
+          coverVideo.removeEventListener('loadeddata', onLoadedData);
+          coverVideo.removeEventListener('loadedmetadata', onLoadedMeta);
+          coverVideo.removeEventListener('progress', onProgress);
+          coverVideo.removeEventListener('error', onDone);
+        };
+
+        const onDone = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          updateTaskProgress('video:open', 1);
+          resolve();
+        };
+
+        const onReady = () => {
+          onDone();
+        };
+
+        const onCanPlay = () => {
+          updateTaskProgress('video:open', 0.9);
+          if (coverVideo.readyState >= 3) {
+            onDone();
+          }
+        };
+
+        const onLoadedData = () => {
+          updateTaskProgress('video:open', 0.65);
+          if (coverVideo.readyState >= 3) {
+            onDone();
+          }
+        };
+
+        const onLoadedMeta = () => {
+          updateTaskProgress('video:open', 0.35);
+          if (coverVideo.readyState >= 3) {
+            onDone();
+          }
+        };
+
+        const onProgress = () => {
+          try {
+            if (coverVideo.readyState >= 3) {
+              onDone();
+              return;
+            }
+            const dur = coverVideo.duration;
+            if (Number.isFinite(dur) && dur > 0 && coverVideo.buffered && coverVideo.buffered.length > 0) {
+              const bufferedEnd = coverVideo.buffered.end(coverVideo.buffered.length - 1);
+              updateTaskProgress('video:open', clamp(bufferedEnd / dur, 0, 0.96));
+            }
+          } catch (_) {}
+        };
+
+        const timer = window.setTimeout(onDone, VIDEO_PRELOAD_TIMEOUT_MS);
+
+        coverVideo.addEventListener('canplaythrough', onReady);
+        coverVideo.addEventListener('canplay', onCanPlay);
+        coverVideo.addEventListener('loadeddata', onLoadedData);
+        coverVideo.addEventListener('loadedmetadata', onLoadedMeta);
+        coverVideo.addEventListener('progress', onProgress);
+        coverVideo.addEventListener('error', onDone);
+
+        // Prioritize buffering #coverVideo immediately
+        try {
+          coverVideo.load();
+        } catch (_) {
+          onDone();
+        }
+      });
     }
 
     async function preloadVoiceNote() {
@@ -2959,21 +3165,29 @@
       }
     }
 
-    // Safe global 15s failsafe so preloader can never hang on a dropped connection
+    // Safe global 18s failsafe so preloader can never hang on a dropped connection
     const globalFailsafe = window.setTimeout(() => {
       realPct = 100;
       allWorkDone = true;
     }, GLOBAL_TIMEOUT_MS);
 
-    const allTasks = [
-      ...PRELOAD_IMAGES.map(preloadDecodedImage),
-      preloadFonts(),
-      preloadCoverVideo(),
-      preloadVoiceNote(),
-      preloadFirstSong(),
-    ];
+    // #1 Priority: start buffering #coverVideo FIRST before heavier audio downloads
+    const videoReadyPromise = preloadCoverVideo();
+    const headStartPromise = Promise.race([
+      videoReadyPromise,
+      new Promise((resolve) => window.setTimeout(resolve, 2000)),
+    ]);
 
-    Promise.all(allTasks).then(() => {
+    const otherTasksPromise = headStartPromise.then(() =>
+      Promise.all([
+        ...PRELOAD_IMAGES.map(preloadDecodedImage),
+        preloadFonts(),
+        preloadVoiceNote(),
+        preloadFirstSong(),
+      ])
+    );
+
+    Promise.all([videoReadyPromise, otherTasksPromise]).then(() => {
       window.clearTimeout(globalFailsafe);
       realPct = 100;
       allWorkDone = true;
