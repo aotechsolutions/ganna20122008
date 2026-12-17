@@ -321,7 +321,7 @@
 
     _stopWebAudioSource(preserveOffset = false) {
       if (this._waTickId !== null) {
-        cancelAnimationFrame(this._waTickId);
+        window.clearInterval(this._waTickId);
         this._waTickId = null;
       }
 
@@ -343,24 +343,19 @@
 
     _startWebAudioTicker() {
       if (this._waTickId !== null) {
-        cancelAnimationFrame(this._waTickId);
+        window.clearInterval(this._waTickId);
       }
-      let lastEmit = 0;
-      const tick = (ts) => {
+      this._waTickId = window.setInterval(() => {
         if (!this._usingWebAudio || !this.isPlaying) {
+          window.clearInterval(this._waTickId);
           this._waTickId = null;
           return;
         }
-        if (ts - lastEmit >= 160) {
-          lastEmit = ts;
-          this._emit('timeupdate', {
-            currentTime: this.getCurrentTime(),
-            duration: this.getDuration(),
-          });
-        }
-        this._waTickId = requestAnimationFrame(tick);
-      };
-      this._waTickId = requestAnimationFrame(tick);
+        this._emit('timeupdate', {
+          currentTime: this.getCurrentTime(),
+          duration: this.getDuration(),
+        });
+      }, 250);
     }
 
     async _playViaWebAudio({ fadeIn = false, fadeDuration = 700 } = {}) {
@@ -410,7 +405,7 @@
         if (this._bufferSource !== source) return;
         this._bufferSource = null;
         if (this._waTickId !== null) {
-          cancelAnimationFrame(this._waTickId);
+          window.clearInterval(this._waTickId);
           this._waTickId = null;
         }
         this.isPlaying = false;
@@ -1262,7 +1257,6 @@
 
     const DRAG_THRESHOLD = 52;
     const TAP_MAX_MOVE = 16;
-    const VIDEO_HANDOFF_TIME = 4.25;
 
     let hasTriggered = false;
     let hasFinishedReveal = false;
@@ -1278,6 +1272,7 @@
 
     if (coverVideo) {
       coverVideo.muted = true;
+      coverVideo.defaultMuted = true;
       coverVideo.playsInline = true;
     }
 
@@ -1354,7 +1349,9 @@
       if (coverVideo.currentTime > 0.1) {
         window.clearTimeout(videoStartTimer);
       }
-      if (coverVideo.currentTime >= VIDEO_HANDOFF_TIME) {
+      const dur = coverVideo.duration;
+      const handoffAt = Number.isFinite(dur) && dur > 1 ? dur - 0.35 : 4.4;
+      if (coverVideo.currentTime >= handoffAt) {
         coverVideo.removeEventListener('timeupdate', handleVideoProgress);
         finishCoverReveal();
       }
@@ -1389,6 +1386,7 @@
 
       // Ensure iOS Safari inline muted playback attributes right before play() from 0
       coverVideo.muted = true;
+      coverVideo.defaultMuted = true;
       coverVideo.playsInline = true;
       coverVideo.preload = 'auto';
 
@@ -2338,7 +2336,8 @@
       totalWeight += w;
     });
 
-    let targetPct = 0;
+    let realPct = 0;
+    let tricklePct = 0;
     let displayedPct = 0;
     let allWorkDone = false;
     let hasStartedFadeOut = false;
@@ -2354,7 +2353,7 @@
       taskWeights.forEach((w, k) => {
         weightedSum += w * (taskProgress.get(k) || 0);
       });
-      targetPct = clamp((weightedSum / totalWeight) * 100, 0, 100);
+      realPct = clamp((weightedSum / totalWeight) * 100, 0, 100);
     }
 
     function renderHeartFill(pct) {
@@ -2391,11 +2390,21 @@
     }
 
     function tickAnimation() {
-      const diff = targetPct - displayedPct;
+      // Smooth trickle up to 92% while fetch() tasks are in flight (handles missing Content-Length on GitHub Pages)
+      if (!allWorkDone) {
+        tricklePct += (92 - tricklePct) * 0.015;
+        if (realPct > tricklePct) {
+          tricklePct = realPct;
+        }
+      }
+
+      const effectiveTarget = allWorkDone ? 100 : Math.min(92, Math.max(realPct, tricklePct));
+      const diff = effectiveTarget - displayedPct;
+
       if (diff > 0.05) {
-        const step = Math.max(0.45, diff * 0.14);
-        displayedPct = Math.min(targetPct, displayedPct + step);
-      } else if (allWorkDone && targetPct >= 99.9) {
+        const step = allWorkDone ? Math.max(0.85, diff * 0.16) : Math.max(0.18, diff * 0.12);
+        displayedPct = Math.min(effectiveTarget, displayedPct + step);
+      } else if (allWorkDone && effectiveTarget >= 99.9) {
         displayedPct = 100;
       }
 
@@ -2538,7 +2547,7 @@
 
     // Safe global 15s failsafe so preloader can never hang on a dropped connection
     const globalFailsafe = window.setTimeout(() => {
-      targetPct = 100;
+      realPct = 100;
       allWorkDone = true;
     }, GLOBAL_TIMEOUT_MS);
 
@@ -2552,7 +2561,7 @@
 
     Promise.all(allTasks).then(() => {
       window.clearTimeout(globalFailsafe);
-      targetPct = 100;
+      realPct = 100;
       allWorkDone = true;
     });
   }

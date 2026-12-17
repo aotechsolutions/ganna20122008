@@ -78,8 +78,14 @@ body.is-cover-locked {
   overscroll-behavior: none;
 }
 
+/* Hide cover ribbon pill & shimmer completely while preloader is active */
+body.is-preloader-active .cover-ribbon-ui {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* ==========================================================================
-   Full-Screen Luxury Preloader (#site-preloader — Cream & Filling Gold Heart)
+   Full-Screen Luxury Preloader (#site-preloader — Frosted Cream & Gold Heart)
    ========================================================================== */
 
 .site-preloader {
@@ -89,8 +95,9 @@ body.is-cover-locked {
   display: flex;
   align-items: center;
   justify-content: center;
-  background:
-    radial-gradient(circle at 50% 44%, rgba(235, 211, 158, 0.34) 0%, rgba(244, 234, 216, 0.64) 44%, var(--cream-paper) 100%);
+  background: rgba(250, 245, 236, 0.78);
+  backdrop-filter: blur(26px) saturate(110%);
+  -webkit-backdrop-filter: blur(26px) saturate(110%);
   opacity: 1;
   will-change: opacity;
   transition: opacity 0.6s ease;
@@ -1127,6 +1134,17 @@ body.is-cover-locked {
   overflow: visible;
 }
 
+/* Hardware-safe soft card elevation (avoids iOS WebKit filter:drop-shadow GPU texture drop) */
+.artwork-card::before {
+  content: "";
+  position: absolute;
+  inset: 14px 12px;
+  border-radius: 8px;
+  box-shadow: 0 16px 32px rgba(78, 56, 30, 0.14);
+  pointer-events: none;
+  z-index: 0;
+}
+
 .artwork-card__frame {
   position: absolute;
   inset: 0;
@@ -1134,8 +1152,7 @@ body.is-cover-locked {
   height: 100%;
   object-fit: fill;
   pointer-events: none;
-  z-index: 0;
-  filter: drop-shadow(0 16px 26px rgba(78, 56, 30, 0.16));
+  z-index: 1;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -1294,7 +1311,6 @@ body.is-cover-locked {
   object-fit: contain;
   cursor: pointer;
   pointer-events: auto;
-  filter: drop-shadow(0 10px 18px rgba(78, 56, 30, 0.14));
   -webkit-user-drag: none;
 }
 
@@ -2373,6 +2389,7 @@ body.is-cover-locked {
 .reveal-on-scroll.is-in-view {
   opacity: 1;
   transform: translate3d(0, 0, 0);
+  will-change: auto;
 }
 
 /* ==========================================================================
