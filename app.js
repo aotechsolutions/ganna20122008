@@ -52,24 +52,32 @@
      Reusable AudioManager
      - Smooth volume fade-in (startWithFadeIn)
      - Play / Pause / Next / Prev / Seek / Auto-advance
-     - pauseForVoiceNote() & resumeAfterVoiceNote() hooks
+     - duckForVoiceNote() & unduckAfterVoiceNote() smooth audio ducking
+       (rAF volume animation on Android/Desktop; Web Audio GainNode on iOS)
      - Graceful missing-file handling without console errors
      ======================================================================== */
 
   class AudioManager {
     constructor(playlist = [], options = {}) {
       this.playlist = Array.isArray(playlist) ? playlist.slice() : [];
-      this.targetVolume = typeof options.volume === 'number' ? clamp(options.volume, 0, 1) : 0.85;
+      this.targetVolume = typeof options.volume === 'number' ? clamp(options.volume, 0, 1) : 1.0;
+      this.duckVolume = 0.18;
       this.currentIndex = 0;
       this.isPlaying = false;
-      this.wasPlayingBeforeVoiceNote = false;
-      this.isVoiceNoteActive = false;
+      this.isDucked = false;
 
+      this._preDuckVolume = this.targetVolume;
       this._fadeFrameId = null;
       this._listeners = new Map();
       this._unavailable = new Set();
       this._durations = new Map();
       this._hasLoadedSrc = false;
+
+      // Cross-platform volume control (Web Audio GainNode used when audio.volume is read-only on iOS Safari)
+      this._audioCtx = null;
+      this._mediaSource = null;
+      this._gainNode = null;
+      this._volumeWritable = null;
 
       this.audio = new Audio();
       this.audio.preload = 'none';
@@ -158,10 +166,86 @@
       });
     }
 
+    _isAudioVolumeWritable() {
+      if (this._volumeWritable !== null) return this._volumeWritable;
+      try {
+        const orig = this.audio.volume;
+        const probe = orig > 0.5 ? orig - 0.05 : orig + 0.05;
+        this.audio.volume = probe;
+        this._volumeWritable = Math.abs(this.audio.volume - probe) < 0.01;
+        this.audio.volume = orig;
+      } catch (_) {
+        this._volumeWritable = false;
+      }
+      return this._volumeWritable;
+    }
+
+    /**
+     * For iOS Safari (where HTMLAudioElement.volume is read-only), route this.audio
+     * through AudioContext + MediaElementAudioSourceNode + GainNode on user gesture.
+     */
+    _ensureWebAudioGraph() {
+      if (this._isAudioVolumeWritable()) return false;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+
+      try {
+        if (!this._audioCtx) {
+          this._audioCtx = new AudioCtx();
+          this._mediaSource = this._audioCtx.createMediaElementSource(this.audio);
+          this._gainNode = this._audioCtx.createGain();
+          this._gainNode.gain.value = 1.0;
+          this._mediaSource.connect(this._gainNode);
+          this._gainNode.connect(this._audioCtx.destination);
+        }
+
+        if (this._audioCtx.state === 'suspended') {
+          const resumePromise = this._audioCtx.resume();
+          if (resumePromise && typeof resumePromise.catch === 'function') {
+            resumePromise.catch(() => {});
+          }
+        }
+        return true;
+      } catch (_) {
+        // Safe fallback if Web Audio is unavailable or blocked
+        this._gainNode = null;
+        return false;
+      }
+    }
+
+    _getCurrentLevel() {
+      if (this._gainNode && this._audioCtx) {
+        return clamp(this._gainNode.gain.value, 0, 1);
+      }
+      return clamp(this.audio.volume, 0, 1);
+    }
+
+    _setImmediateLevel(level) {
+      const val = clamp(level, 0, 1);
+      if (this._gainNode && this._audioCtx) {
+        const now = this._audioCtx.currentTime;
+        this._gainNode.gain.cancelScheduledValues(now);
+        this._gainNode.gain.setValueAtTime(val, now);
+        return;
+      }
+      try {
+        this.audio.volume = val;
+      } catch (_) {}
+    }
+
     _cancelFade() {
       if (this._fadeFrameId !== null) {
         cancelAnimationFrame(this._fadeFrameId);
         this._fadeFrameId = null;
+      }
+      if (this._gainNode && this._audioCtx) {
+        try {
+          const now = this._audioCtx.currentTime;
+          const current = this._gainNode.gain.value;
+          this._gainNode.gain.cancelScheduledValues(now);
+          this._gainNode.gain.setValueAtTime(current, now);
+        } catch (_) {}
       }
     }
 
@@ -170,21 +254,34 @@
       const startVol = clamp(from, 0, 1);
       const endVol = clamp(to, 0, 1);
 
-      if (!durationMs || durationMs <= 0) {
-        try {
-          this.audio.volume = endVol;
-        } catch (_) {
-          // Some mobile platforms lock programmatic volume
+      // iOS Safari Web Audio GainNode smooth linear ramp
+      if (this._gainNode && this._audioCtx) {
+        const now = this._audioCtx.currentTime;
+        const durationSec = Math.max(0, (durationMs || 0) / 1000);
+        this._gainNode.gain.cancelScheduledValues(now);
+        this._gainNode.gain.setValueAtTime(startVol, now);
+        if (durationSec > 0) {
+          this._gainNode.gain.linearRampToValueAtTime(endVol, now + durationSec);
+        } else {
+          this._gainNode.gain.setValueAtTime(endVol, now);
         }
+        if (typeof onComplete === 'function') {
+          window.setTimeout(onComplete, durationMs || 0);
+        }
+        return;
+      }
+
+      if (!durationMs || durationMs <= 0) {
+        this._setImmediateLevel(endVol);
         if (typeof onComplete === 'function') onComplete();
         return;
       }
 
+      // Android Chrome & Desktop smooth rAF volume animation
       const startTime = performance.now();
       const step = (now) => {
         const elapsed = now - startTime;
         const t = clamp(elapsed / durationMs, 0, 1);
-        // Smooth ease-out curve
         const eased = 1 - Math.pow(1 - t, 3);
         const nextVol = startVol + (endVol - startVol) * eased;
         try {
@@ -278,25 +375,21 @@
     async startWithFadeIn(durationMs = 1800) {
       if (this.playlist.length === 0) return false;
       if (!this._ensureTrackSourceAttached()) return false;
-      this.isVoiceNoteActive = false;
+      this._ensureWebAudioGraph();
       this._cancelFade();
 
-      try {
-        this.audio.volume = 0;
-      } catch (_) {
-        // Ignore if volume is read-only
-      }
+      const normalTarget = this._gainNode ? 1.0 : this.targetVolume;
+      const desiredVolume = this.isDucked ? this.duckVolume : normalTarget;
+      this._setImmediateLevel(0);
 
       try {
         await this.audio.play();
-        this._fadeVolume(0, this.targetVolume, durationMs);
+        this._fadeVolume(0, desiredVolume, durationMs);
         return true;
       } catch (_) {
         // Handle autoplay block or missing audio cleanly without throwing
         this.isPlaying = false;
-        try {
-          this.audio.volume = this.targetVolume;
-        } catch (__) {}
+        this._setImmediateLevel(desiredVolume);
         this._emit('statechange', { isPlaying: false, index: this.currentIndex });
         return false;
       }
@@ -305,16 +398,15 @@
     async play({ fadeIn = false, fadeDuration = 700 } = {}) {
       if (this.playlist.length === 0) return false;
       if (!this._ensureTrackSourceAttached()) return false;
-      this.isVoiceNoteActive = false;
+      this._ensureWebAudioGraph();
 
       if (fadeIn) {
         return this.startWithFadeIn(fadeDuration);
       }
 
       this._cancelFade();
-      try {
-        this.audio.volume = this.targetVolume;
-      } catch (_) {}
+      const normalTarget = this._gainNode ? 1.0 : this.targetVolume;
+      this._setImmediateLevel(this.isDucked ? this.duckVolume : normalTarget);
 
       try {
         await this.audio.play();
@@ -340,12 +432,11 @@
         return;
       }
 
-      const startVol = this.audio.volume;
+      const startVol = this._getCurrentLevel();
+      const normalTarget = this._gainNode ? 1.0 : this.targetVolume;
       this._fadeVolume(startVol, 0, fadeDuration, () => {
         this.audio.pause();
-        try {
-          this.audio.volume = this.targetVolume;
-        } catch (_) {}
+        this._setImmediateLevel(this.isDucked ? this.duckVolume : normalTarget);
       });
     }
 
@@ -428,53 +519,40 @@
     }
 
     /**
-     * Smoothly pauses background music when a voice note starts playing,
-     * remembering whether music was playing so we can restore it cleanly.
+     * Smoothly ducks background music to ~18% (0.18) over 350ms while keeping it
+     * playing continuously underneath the voice note (never calls .pause()).
      */
-    pauseForVoiceNote(fadeDuration = 320) {
-      if (!this.isVoiceNoteActive) {
-        this.wasPlayingBeforeVoiceNote = this.isPlaying;
-      }
-      this.isVoiceNoteActive = true;
+    duckForVoiceNote(targetLevel = 0.18, durationMs = 350) {
+      this._ensureWebAudioGraph();
+      if (this.isDucked) return;
 
-      if (this.isPlaying) {
-        // Check if platform supports programmatic volume (iOS Safari volume is read-only)
-        let canFade = false;
-        try {
-          const prev = this.audio.volume;
-          const probe = prev > 0.5 ? prev - 0.05 : prev + 0.05;
-          this.audio.volume = probe;
-          canFade = Math.abs(this.audio.volume - probe) < 0.01;
-          this.audio.volume = prev;
-        } catch (_) {
-          canFade = false;
-        }
+      const duckTarget = clamp(targetLevel, 0, 1);
+      const current = this._getCurrentLevel();
+      const fallbackNormal = this._gainNode ? 1.0 : this.targetVolume;
+      this._preDuckVolume = current > duckTarget + 0.05 ? current : fallbackNormal;
+      this.isDucked = true;
 
-        if (canFade) {
-          this.pause({ fadeOut: true, fadeDuration });
-        } else {
-          this.pause({ fadeOut: false });
-        }
-      }
+      if (!this.isPlaying) return;
+
+      this._fadeVolume(current, duckTarget, durationMs);
     }
 
     /**
-     * Smoothly resumes background music after the voice note pauses or finishes
-     * (only if background music was playing before the voice note began).
+     * Smoothly fades background music back up to its normal level over 600ms
+     * once the voice note ends or is paused.
      */
-    resumeAfterVoiceNote(fadeDuration = 1200) {
-      if (!this.isVoiceNoteActive) return;
-      const shouldResume = this.wasPlayingBeforeVoiceNote;
-      this.isVoiceNoteActive = false;
-      this.wasPlayingBeforeVoiceNote = false;
+    unduckAfterVoiceNote(durationMs = 600) {
+      if (!this.isDucked) return;
+      this.isDucked = false;
 
-      if (shouldResume) {
-        if (!this.audio.paused) {
-          this._fadeVolume(this.audio.volume, this.targetVolume, fadeDuration);
-        } else {
-          this.startWithFadeIn(fadeDuration);
-        }
+      const restoreLevel = this._gainNode ? 1.0 : clamp(this._preDuckVolume || this.targetVolume, 0, 1);
+      if (!this.isPlaying) {
+        this._setImmediateLevel(restoreLevel);
+        return;
       }
+
+      const currentLevel = this._getCurrentLevel();
+      this._fadeVolume(currentLevel, restoreLevel, durationMs);
     }
   }
 
@@ -1645,17 +1723,17 @@
       return Number.isFinite(voiceAudio.duration) && voiceAudio.duration > 0 ? voiceAudio.duration : 0;
     }
 
-    function pauseBgMusic() {
+    function duckBgMusic() {
       const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
-      if (mgr && typeof mgr.pauseForVoiceNote === 'function') {
-        mgr.pauseForVoiceNote();
+      if (mgr && typeof mgr.duckForVoiceNote === 'function') {
+        mgr.duckForVoiceNote(0.18, 350);
       }
     }
 
-    function resumeBgMusic(fadeDuration) {
+    function unduckBgMusic(fadeDuration = 600) {
       const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
-      if (mgr && typeof mgr.resumeAfterVoiceNote === 'function') {
-        mgr.resumeAfterVoiceNote(fadeDuration);
+      if (mgr && typeof mgr.unduckAfterVoiceNote === 'function') {
+        mgr.unduckAfterVoiceNote(fadeDuration);
       }
     }
 
@@ -1663,12 +1741,12 @@
       if (isVoicePlaying) {
         voiceAudio.pause();
         setPlayingUI(false);
-        resumeBgMusic();
+        unduckBgMusic(600);
         return;
       }
 
-      // Pause/duck background music synchronously inside tap gesture
-      pauseBgMusic();
+      // Smoothly duck background music to 18% while keeping it playing continuously
+      duckBgMusic();
 
       if (!voiceAudio.getAttribute('src')) {
         voiceAudio.src = VOICE_NOTE_SRC;
@@ -1681,7 +1759,7 @@
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
           setPlayingUI(false);
-          resumeBgMusic(350);
+          unduckBgMusic(600);
         });
       }
     }
@@ -1694,11 +1772,13 @@
 
     voiceAudio.addEventListener('play', () => {
       setPlayingUI(true);
+      duckBgMusic();
     });
 
     voiceAudio.addEventListener('pause', () => {
       if (!voiceAudio.ended) {
         setPlayingUI(false);
+        unduckBgMusic(600);
       }
     });
 
@@ -1713,26 +1793,15 @@
       setPlayingUI(false);
       setVoiceProgressVisual(0, 0, getVoiceDuration());
       voiceAudio.currentTime = 0;
-      resumeBgMusic();
+      unduckBgMusic(600);
     });
 
     voiceAudio.addEventListener('error', () => {
       if (isVoicePlaying) {
         setPlayingUI(false);
-        resumeBgMusic(350);
+        unduckBgMusic(600);
       }
     });
-
-    // If user manually resumes bottom music dock while voice note is playing, pause voice note to avoid overlap
-    const mgr = (window.GannaGift && window.GannaGift.audioManager) || audioManager;
-    if (mgr && typeof mgr.on === 'function') {
-      mgr.on('statechange', ({ isPlaying }) => {
-        if (isPlaying && isVoicePlaying) {
-          voiceAudio.pause();
-          setPlayingUI(false);
-        }
-      });
-    }
 
     // Play/Pause triggers (both medallion button and gold pill label)
     btnVoicePlay.addEventListener('click', toggleVoicePlayback);
