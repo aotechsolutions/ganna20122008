@@ -9,11 +9,11 @@
   <!-- Instant First-Screen Paint Preload for Optimized Cover Image -->
   <link rel="preload" as="image" href="assets/images/cover.jpg" fetchpriority="high" />
 
-  <!-- Upgraded Luxury Typography: Noto Naskh Arabic, El Messiri, Readex Pro, Cormorant Garamond, Cinzel -->
+  <!-- Upgraded Luxury Typography (Exact Used Weights Only + display=swap) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600&family=Cormorant+Garamond:ital,wght@1,500;1,600&family=El+Messiri:wght@500;600;700&family=Noto+Naskh+Arabic:wght@500;600;700&family=Readex+Pro:wght@400;500&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&family=Cormorant+Garamond:ital,wght@1,600&family=El+Messiri:wght@500;600;700&family=Noto+Naskh+Arabic:wght@500;600&family=Readex+Pro:wght@400;500&display=swap"
     rel="stylesheet"
   />
 
@@ -159,6 +159,7 @@
         alt=""
         class="satin-backdrop__img"
         id="satinBackdropImg"
+        loading="lazy"
         decoding="async"
         fetchpriority="low"
       />
@@ -176,7 +177,9 @@
             src="assets/images/letter-open.jpg"
             alt=""
             class="letter-art-img"
+            loading="lazy"
             decoding="async"
+            fetchpriority="low"
           />
           <div class="letter-art-fade"></div>
         </div>

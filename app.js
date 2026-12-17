@@ -69,16 +69,13 @@
       this._listeners = new Map();
       this._unavailable = new Set();
       this._durations = new Map();
+      this._hasLoadedSrc = false;
 
       this.audio = new Audio();
-      this.audio.preload = 'metadata';
+      this.audio.preload = 'none';
       this.audio.volume = this.targetVolume;
 
       this._bindAudioEvents();
-
-      if (this.playlist.length > 0) {
-        this.loadTrack(0, { autoplay: false });
-      }
     }
 
     /* Simple Event Emitter */
@@ -230,6 +227,15 @@
       return this._unavailable.has(index);
     }
 
+    _ensureTrackSourceAttached() {
+      if (this._hasLoadedSrc && this.audio.getAttribute('src')) return true;
+      const track = this.getCurrentTrack();
+      if (!track || !track.src) return false;
+      this.audio.src = track.src;
+      this._hasLoadedSrc = true;
+      return true;
+    }
+
     loadTrack(index, { autoplay = false, fadeIn = false, fadeDuration = 900 } = {}) {
       if (this.playlist.length === 0) return false;
 
@@ -245,6 +251,7 @@
       this.currentIndex = safeIndex;
       this.audio.pause();
       this.audio.src = track.src;
+      this._hasLoadedSrc = true;
       this.audio.currentTime = 0;
       this.audio.load();
 
@@ -266,10 +273,11 @@
 
     /**
      * Smoothly start playback with a gentle volume fade-in.
-     * Ideal for cover reveal / first tap entrance.
+     * Attaches audio src on demand so zero music bytes download on initial page open.
      */
     async startWithFadeIn(durationMs = 1800) {
       if (this.playlist.length === 0) return false;
+      if (!this._ensureTrackSourceAttached()) return false;
       this.isVoiceNoteActive = false;
       this._cancelFade();
 
@@ -296,6 +304,7 @@
 
     async play({ fadeIn = false, fadeDuration = 700 } = {}) {
       if (this.playlist.length === 0) return false;
+      if (!this._ensureTrackSourceAttached()) return false;
       this.isVoiceNoteActive = false;
 
       if (fadeIn) {
@@ -878,7 +887,6 @@
 
   function initOpeningCover(audioManager) {
     const coverOverlay = document.getElementById('cover-overlay');
-    const coverPosterImg = document.getElementById('coverPosterImg');
     const coverVideo = document.getElementById('coverVideo');
     const ribbonHotspot = document.getElementById('ribbonHotspot');
     const ribbonHint = document.getElementById('ribbonHint');
@@ -909,59 +917,10 @@
     let videoTotalTimer = null;
     let hasSeekedToStart = false;
 
-    // Defer full video buffering until right after the lightweight cover image paints cleanly
-    function startDeferredVideoBuffering() {
-      if (!coverVideo || hasTriggered) return;
-      if (coverVideo.preload !== 'auto') {
-        coverVideo.preload = 'auto';
-        if (coverVideo.readyState < 2) {
-          try {
-            coverVideo.load();
-          } catch (_) {}
-        }
-      }
-    }
-
-    function paintInitialFrame() {
-      if (!coverVideo || hasTriggered) return;
-      try {
-        if (coverVideo.currentTime < 0.04) {
-          coverVideo.currentTime = 0.05;
-        }
-      } catch (_) {
-        // Ignore if seek is not ready yet
-      }
-    }
-
-    if (coverPosterImg) {
-      if (coverPosterImg.complete) {
-        window.setTimeout(startDeferredVideoBuffering, 120);
-      } else {
-        coverPosterImg.addEventListener('load', () => {
-          window.setTimeout(startDeferredVideoBuffering, 100);
-        }, { once: true });
-      }
-    } else {
-      window.setTimeout(startDeferredVideoBuffering, 150);
-    }
-
+    // Keep preload="metadata" on initial load so coverVideo never competes with cover.jpg or fonts
     if (coverVideo) {
       coverVideo.muted = true;
       coverVideo.playsInline = true;
-
-      if (coverVideo.readyState >= 1) {
-        paintInitialFrame();
-      } else {
-        coverVideo.addEventListener('loadedmetadata', paintInitialFrame, { once: true });
-      }
-
-      if (coverVideo.readyState >= 2) {
-        coverOverlay.classList.add('is-video-ready');
-      } else {
-        coverVideo.addEventListener('loadeddata', () => {
-          coverOverlay.classList.add('is-video-ready');
-        }, { once: true });
-      }
     }
 
     function spawnGoldDust(x, y, options = {}) {
@@ -1072,6 +1031,11 @@
 
       coverOverlay.classList.remove('is-dragging');
       coverOverlay.classList.add('is-playing-video');
+
+      // Warm Section 1 letter image & backdrop while open.mp4 plays so handoff has zero flash
+      document.querySelectorAll('.letter-art-img, .satin-backdrop__img').forEach((img) => {
+        if (img.loading === 'lazy') img.loading = 'eager';
+      });
 
       if (!coverVideo) {
         finishCoverReveal();
@@ -1641,10 +1605,9 @@
       waveformEl.appendChild(frag);
     }
 
-    // Dedicated iOS-compatible Audio instance preloading genuine MP3 metadata cleanly
+    // Dedicated iOS-compatible Audio instance — preload="none" so zero audio downloads on page open
     const voiceAudio = new Audio();
-    voiceAudio.preload = 'metadata';
-    voiceAudio.src = VOICE_NOTE_SRC;
+    voiceAudio.preload = 'none';
 
     let isVoicePlaying = false;
     let isDragging = false;
