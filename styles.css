@@ -2415,9 +2415,9 @@ body.is-cover-locked {
     ),
     linear-gradient(
       180deg,
-      rgba(247, 241, 232, 0.91) 0%,
-      rgba(239, 230, 215, 0.88) 55%,
-      rgba(232, 221, 203, 0.91) 100%
+      rgba(247, 241, 232, 0.96) 0%,
+      rgba(239, 230, 215, 0.95) 55%,
+      rgba(232, 221, 203, 0.96) 100%
     );
   backdrop-filter: blur(14px) saturate(112%);
   -webkit-backdrop-filter: blur(14px) saturate(112%);
